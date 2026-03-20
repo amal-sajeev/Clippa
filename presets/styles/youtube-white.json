@@ -1,0 +1,19 @@
+{
+  "name": "YouTube White",
+  "font_family": "Arial",
+  "font_size": 48,
+  "bold": true,
+  "italic": false,
+  "color": "#FFFFFF",
+  "opacity": 1.0,
+  "letter_spacing": 0,
+  "strokes": [
+    { "width": 4, "color": "#000000", "opacity": 1, "join": "round" }
+  ],
+  "shadows": [
+    { "offset_x": 2, "offset_y": 2, "blur": 4, "color": "#000000", "opacity": 0.7 }
+  ],
+  "background_box": { "enabled": false },
+  "position": { "alignment": "center", "vertical": "bottom", "margin_vertical": 50 },
+  "transition": { "entry": "fade_in", "entry_duration": 200, "exit": "fade_out", "exit_duration": 200 }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "Anime Fansub",
+  "font_family": "Arial",
+  "font_size": 52,
+  "bold": true,
+  "italic": false,
+  "color": "#FFFFFF",
+  "opacity": 1.0,
+  "letter_spacing": 0,
+  "strokes": [
+    { "width": 6, "color": "#000000", "opacity": 1, "join": "round" },
+    { "width": 3, "color": "#1a237e", "opacity": 0.9, "join": "round" }
+  ],
+  "shadows": [
+    { "offset_x": 3, "offset_y": 3, "blur": 6, "color": "#000000", "opacity": 0.9 }
+  ],
+  "background_box": { "enabled": false },
+  "position": { "alignment": "center", "vertical": "bottom", "margin_vertical": 40 },
+  "transition": { "entry": "fade_in", "entry_duration": 150, "exit": "fade_out", "exit_duration": 150 }
+}

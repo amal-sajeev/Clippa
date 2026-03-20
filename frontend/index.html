@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClippaClippa</title>
+  <link rel="stylesheet" href="/css/main.css">
+</head>
+<body>
+  <!-- MENU BAR -->
+  <header class="menubar">
+    <div class="menu-left">
+      <span class="app-title">ClippaClippa</span>
+      <button class="menu-btn" data-action="open-video">Open Video</button>
+      <button class="menu-btn" data-action="import-subs">Import Subs</button>
+      <button class="menu-btn" data-action="export-subs">Export Subs</button>
+      <button class="menu-btn" data-action="save-project">Save Project</button>
+      <button class="menu-btn" data-action="load-project">Load Project</button>
+    </div>
+    <div class="menu-right">
+      <select id="themeSelect" class="theme-select" title="Color theme">
+        <option value="midnight-ember">Midnight Ember</option>
+        <option value="charcoal">Charcoal</option>
+        <option value="monokai">Monokai</option>
+        <option value="nord">Nord</option>
+        <option value="high-contrast">High Contrast</option>
+      </select>
+      <button class="menu-btn accent" data-action="render">Render</button>
+    </div>
+  </header>
+
+  <div class="main-layout">
+    <!-- LEFT COLUMN: Video + Subtitle list -->
+    <div class="left-column">
+      <!-- Video Preview -->
+      <div class="video-panel">
+        <div class="video-container" id="videoContainer">
+          <video id="videoElement" preload="auto"></video>
+          <canvas id="subtitleCanvas"></canvas>
+          <div class="no-video-msg" id="noVideoMsg">
+            Open a video file to get started
+          </div>
+        </div>
+        <div class="video-controls" id="videoControls">
+          <div class="seek-bar-container">
+            <input type="range" id="seekBar" class="seek-bar" min="0" max="1000" value="0">
+          </div>
+          <div class="controls-row">
+            <div class="controls-left">
+              <button class="ctrl-btn" id="btnFrameBack" title="Previous frame (,)">&#9198;</button>
+              <button class="ctrl-btn" id="btnPlayPause" title="Play/Pause (Space)">&#9654;</button>
+              <button class="ctrl-btn" id="btnFrameForward" title="Next frame (.)">&#9197;</button>
+              <span class="time-display" id="timeDisplay">00:00.000 / 00:00.000</span>
+            </div>
+            <div class="controls-right">
+              <select id="speedSelect" title="Playback speed">
+                <option value="0.25">0.25x</option>
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+              </select>
+              <input type="range" id="volumeSlider" class="volume-slider" min="0" max="100" value="100" title="Volume">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtitle List -->
+      <div class="subtitle-panel">
+        <div class="panel-header">
+          <span>Subtitles</span>
+          <div class="panel-actions">
+            <button class="small-btn" id="btnAddSub" title="Add subtitle (Enter)">+ Add</button>
+            <button class="small-btn" id="btnDupSub" title="Duplicate selected">Dup</button>
+            <button class="small-btn" id="btnSplitSub" title="Split at playhead">Split</button>
+            <button class="small-btn" id="btnMergeSubs" title="Merge with next">Merge</button>
+          </div>
+        </div>
+        <div class="track-bar">
+          <label class="track-bar-label">Track:</label>
+          <select id="trackSelect" class="track-select"></select>
+          <button class="small-btn" id="btnAddTrack" title="Add track">+</button>
+          <button class="small-btn" id="btnRenameTrack" title="Rename track">&#9998;</button>
+          <button class="small-btn" id="btnToggleTrackVis" title="Toggle visibility">&#128065;</button>
+          <button class="small-btn danger" id="btnDeleteTrack" title="Delete track">&times;</button>
+        </div>
+        <div class="subtitle-list" id="subtitleList"></div>
+      </div>
+
+      <!-- Timeline -->
+      <div class="timeline-panel" id="timelinePanel">
+        <canvas id="timelineCanvas"></canvas>
+      </div>
+    </div>
+
+    <!-- RIGHT COLUMN: Style Panel -->
+    <div class="right-column" id="stylePanel">
+      <div class="panel-header"><span>Style</span></div>
+      <div class="style-content" id="styleContent">
+
+        <!-- Speaker -->
+        <div class="style-section">
+          <div class="section-title">Speaker</div>
+          <div class="field-row">
+            <select id="speakerSelect" class="full-width"></select>
+            <button class="small-btn" id="btnAddSpeaker" title="Add speaker">+</button>
+            <button class="small-btn" id="btnRenameSpeaker" title="Rename speaker">&#9998;</button>
+            <button class="small-btn danger" id="btnDeleteSpeaker" title="Delete speaker">&times;</button>
+          </div>
+        </div>
+
+        <!-- Font -->
+        <div class="style-section">
+          <div class="section-title">Font</div>
+          <div class="field-row">
+            <label>Family</label>
+            <div class="font-picker" id="fontFamily">
+              <div class="font-picker-selected" id="fontPickerSelected">Arial</div>
+              <div class="font-picker-dropdown" id="fontPickerDropdown">
+                <input type="text" class="font-picker-search" id="fontPickerSearch" placeholder="Search fonts...">
+                <div class="font-picker-list" id="fontPickerList"></div>
+              </div>
+            </div>
+          </div>
+          <div class="field-row">
+            <label>Size</label>
+            <input type="number" id="fontSize" value="48" min="8" max="200" step="1">
+            <button class="toggle-btn" id="btnBold" title="Bold">B</button>
+            <button class="toggle-btn" id="btnItalic" title="Italic"><i>I</i></button>
+          </div>
+          <div class="field-row">
+            <label>Color</label>
+            <input type="color" id="fontColor" value="#FFFFFF">
+            <label>Opacity</label>
+            <input type="range" id="fontOpacity" min="0" max="100" value="100" class="mini-slider">
+          </div>
+          <div class="field-row">
+            <label>Spacing</label>
+            <input type="number" id="letterSpacing" value="0" min="-10" max="50" step="0.5">
+          </div>
+        </div>
+
+        <!-- Strokes -->
+        <div class="style-section">
+          <div class="section-title">Strokes <button class="small-btn" id="btnAddStroke">+ Add</button></div>
+          <div id="strokeList" class="effect-list"></div>
+        </div>
+
+        <!-- Shadows -->
+        <div class="style-section">
+          <div class="section-title">Shadows <button class="small-btn" id="btnAddShadow">+ Add</button></div>
+          <div id="shadowList" class="effect-list"></div>
+        </div>
+
+        <!-- Background Box -->
+        <div class="style-section">
+          <div class="section-title">Background Box</div>
+          <div class="field-row">
+            <label>Enabled</label>
+            <input type="checkbox" id="bgBoxEnabled">
+            <label>Color</label>
+            <input type="color" id="bgBoxColor" value="#000000">
+            <label>Opacity</label>
+            <input type="range" id="bgBoxOpacity" min="0" max="100" value="60" class="mini-slider">
+          </div>
+          <div class="field-row">
+            <label>Pad H</label>
+            <input type="number" id="bgBoxPadH" value="12" min="0" max="100">
+            <label>Pad V</label>
+            <input type="number" id="bgBoxPadV" value="6" min="0" max="100">
+            <label>Radius</label>
+            <input type="number" id="bgBoxRadius" value="4" min="0" max="50">
+          </div>
+        </div>
+
+        <!-- Position -->
+        <div class="style-section">
+          <div class="section-title">Position</div>
+          <div class="field-row">
+            <label>Align</label>
+            <div class="btn-group">
+              <button class="toggle-btn" data-align="left">L</button>
+              <button class="toggle-btn active" data-align="center">C</button>
+              <button class="toggle-btn" data-align="right">R</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label>Vertical</label>
+            <select id="verticalPos">
+              <option value="bottom" selected>Bottom</option>
+              <option value="middle">Middle</option>
+              <option value="top">Top</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Margin V</label>
+            <input type="number" id="marginVertical" value="50" min="0" max="500">
+          </div>
+        </div>
+
+        <!-- Transitions -->
+        <div class="style-section">
+          <div class="section-title">Transitions</div>
+          <div class="field-row">
+            <label>Entry</label>
+            <select id="entryAnimation">
+              <option value="none">None</option>
+              <option value="fade_in">Fade In</option>
+              <option value="slide_left">Slide Left</option>
+              <option value="slide_right">Slide Right</option>
+              <option value="slide_bottom">Slide Bottom</option>
+              <option value="slide_top">Slide Top</option>
+              <option value="scale_up">Scale Up</option>
+              <option value="scale_down">Scale Down</option>
+              <option value="blur_in">Blur In</option>
+              <option value="typewriter">Typewriter</option>
+              <option value="bounce">Bounce</option>
+              <option value="drop">Drop</option>
+              <option value="rotate_in">Rotate In</option>
+            </select>
+            <input type="number" id="entryDuration" value="300" min="50" max="3000" step="50" title="Duration (ms)">
+          </div>
+          <div class="field-row">
+            <label>Exit</label>
+            <select id="exitAnimation">
+              <option value="none">None</option>
+              <option value="fade_out">Fade Out</option>
+              <option value="slide_left">Slide Left</option>
+              <option value="slide_right">Slide Right</option>
+              <option value="slide_bottom">Slide Bottom</option>
+              <option value="slide_top">Slide Top</option>
+              <option value="scale_up">Scale Up</option>
+              <option value="scale_down">Scale Down</option>
+              <option value="blur_out">Blur Out</option>
+              <option value="rotate_out">Rotate Out</option>
+            </select>
+            <input type="number" id="exitDuration" value="300" min="50" max="3000" step="50" title="Duration (ms)">
+          </div>
+        </div>
+
+        <!-- Effects -->
+        <div class="style-section">
+          <div class="section-title">Effects</div>
+          <div class="field-row">
+            <label>Blur</label>
+            <input type="range" id="fxBlur" min="0" max="20" value="0" step="0.5" class="mini-slider">
+            <span class="val-display" data-for="fxBlur">0</span>
+          </div>
+          <div class="field-row">
+            <label>Outer Glow</label>
+            <input type="range" id="fxOuterGlow" min="0" max="30" value="0" step="1" class="mini-slider">
+            <input type="color" id="fxOuterGlowColor" value="#FFFFFF">
+          </div>
+          <div class="field-row">
+            <label>Neon</label>
+            <input type="range" id="fxNeonGlow" min="0" max="30" value="0" step="1" class="mini-slider">
+            <input type="color" id="fxNeonGlowColor" value="#00FFFF">
+          </div>
+          <div class="field-row">
+            <label>Chromatic</label>
+            <input type="range" id="fxChromatic" min="0" max="10" value="0" step="0.5" class="mini-slider">
+            <span class="val-display" data-for="fxChromatic">0</span>
+          </div>
+        </div>
+
+        <!-- Bulk Actions -->
+        <div class="style-section bulk-actions">
+          <button class="action-btn" id="btnApplyAll">Apply Style to All</button>
+          <button class="action-btn" id="btnApplySelected">Apply to Speaker</button>
+          <button class="action-btn" id="btnApplyToTrack">Apply Style to Track</button>
+          <button class="action-btn" id="btnApplyBlockToTrack">Apply Block to Track</button>
+          <button class="action-btn" id="btnSavePreset">Save Preset</button>
+          <button class="action-btn" id="btnLoadPreset">Load Preset</button>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Render Dialog -->
+  <div class="modal-overlay" id="renderModal" style="display:none">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Render Video</span>
+        <button class="close-btn" id="renderModalClose">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="render-section">
+          <h3>Render Mode</h3>
+          <div class="field-row">
+            <label><input type="radio" name="renderMode" value="normal" checked> Normal (subs on video)</label>
+            <label><input type="radio" name="renderMode" value="subtitles_only"> Subtitles only</label>
+          </div>
+          <div id="subsOnlyOptions" style="display:none">
+            <div class="field-row">
+              <label>Background</label>
+              <select id="subsOnlyBg">
+                <option value="solid">Solid Color</option>
+                <option value="transparent">Transparent</option>
+              </select>
+              <input type="color" id="subsOnlyBgColor" value="#00FF00">
+            </div>
+          </div>
+        </div>
+        <div class="render-section">
+          <h3>Video</h3>
+          <div class="field-row">
+            <label>Codec</label>
+            <select id="renderCodec">
+              <option value="libx264">H.264 (libx264)</option>
+              <option value="libx265">H.265/HEVC (libx265)</option>
+              <option value="h264_nvenc">H.264 NVENC (GPU)</option>
+              <option value="hevc_nvenc">HEVC NVENC (GPU)</option>
+              <option value="libvpx-vp9">VP9</option>
+              <option value="libsvtav1">AV1</option>
+              <option value="prores_ks">ProRes 4444 (alpha)</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Resolution</label>
+            <select id="renderResolution">
+              <option value="source">Source</option>
+              <option value="1280x720">1280x720 (720p)</option>
+              <option value="1920x1080" selected>1920x1080 (1080p)</option>
+              <option value="2560x1440">2560x1440 (1440p)</option>
+              <option value="3840x2160">3840x2160 (4K)</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Quality (CRF)</label>
+            <input type="range" id="renderCRF" min="0" max="51" value="18">
+            <span class="val-display" data-for="renderCRF">18</span>
+          </div>
+          <div class="field-row">
+            <label>Preset</label>
+            <select id="renderPreset">
+              <option value="ultrafast">Ultrafast</option>
+              <option value="veryfast">Very Fast</option>
+              <option value="fast">Fast</option>
+              <option value="medium" selected>Medium</option>
+              <option value="slow">Slow</option>
+              <option value="veryslow">Very Slow</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>FPS</label>
+            <select id="renderFPS">
+              <option value="">Source</option>
+              <option value="24">24</option>
+              <option value="30">30</option>
+              <option value="60">60</option>
+            </select>
+          </div>
+        </div>
+        <div class="render-section">
+          <h3>Audio</h3>
+          <div class="field-row">
+            <label>Codec</label>
+            <select id="renderAudioCodec">
+              <option value="copy">Copy (passthrough)</option>
+              <option value="aac">AAC</option>
+              <option value="libopus">Opus</option>
+              <option value="libmp3lame">MP3</option>
+              <option value="none">No audio</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Bitrate</label>
+            <select id="renderAudioBitrate">
+              <option value="128k">128k</option>
+              <option value="192k" selected>192k</option>
+              <option value="256k">256k</option>
+              <option value="320k">320k</option>
+            </select>
+          </div>
+        </div>
+        <div class="render-section">
+          <h3>Output</h3>
+          <div class="field-row">
+            <label>Container</label>
+            <select id="renderContainer">
+              <option value=".mp4">MP4</option>
+              <option value=".mkv">MKV</option>
+              <option value=".webm">WebM</option>
+              <option value=".mov">MOV</option>
+            </select>
+          </div>
+        </div>
+        <div class="render-progress" id="renderProgress" style="display:none">
+          <div class="progress-bar-container">
+            <div class="progress-bar" id="renderProgressBar"></div>
+          </div>
+          <span id="renderProgressText">0%</span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="action-btn accent" id="btnStartRender">Start Render</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

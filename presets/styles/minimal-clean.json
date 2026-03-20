@@ -1,0 +1,26 @@
+{
+  "name": "Minimal Clean",
+  "font_family": "Segoe UI",
+  "font_size": 40,
+  "bold": false,
+  "italic": false,
+  "color": "#FFFFFF",
+  "opacity": 0.95,
+  "letter_spacing": 0.5,
+  "strokes": [],
+  "shadows": [
+    { "offset_x": 0, "offset_y": 0, "blur": 8, "color": "#000000", "opacity": 0.8 }
+  ],
+  "background_box": {
+    "enabled": true,
+    "color": "#000000",
+    "opacity": 0.5,
+    "padding_h": 16,
+    "padding_v": 8,
+    "border_radius": 6,
+    "border_color": "#000000",
+    "border_width": 0
+  },
+  "position": { "alignment": "center", "vertical": "bottom", "margin_vertical": 40 },
+  "transition": { "entry": "fade_in", "entry_duration": 300, "exit": "fade_out", "exit_duration": 300 }
+}

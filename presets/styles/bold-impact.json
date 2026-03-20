@@ -1,0 +1,19 @@
+{
+  "name": "Bold Impact",
+  "font_family": "Impact",
+  "font_size": 56,
+  "bold": false,
+  "italic": false,
+  "color": "#FFFF00",
+  "opacity": 1.0,
+  "letter_spacing": 1,
+  "strokes": [
+    { "width": 5, "color": "#000000", "opacity": 1, "join": "miter" }
+  ],
+  "shadows": [
+    { "offset_x": 4, "offset_y": 4, "blur": 2, "color": "#000000", "opacity": 1 }
+  ],
+  "background_box": { "enabled": false },
+  "position": { "alignment": "center", "vertical": "bottom", "margin_vertical": 40 },
+  "transition": { "entry": "scale_up", "entry_duration": 250, "exit": "fade_out", "exit_duration": 200 }
+}

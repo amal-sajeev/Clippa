@@ -1,20 +1,26 @@
 // Sony Vegas Multi-Track Timeline Engine:
-// - Adaptive Ruler (ms / sec / min / hours — handles 4-hour VODs effortlessly!)
-// - Cursor-centered wheel zoom (up to ~5s window on a 4h video)
+// - Adaptive neutral Ruler (ms / sec / min / hours) + grabbable playhead cap
+// - Ctrl+Wheel / Ruler-wheel zoom (plain wheel scrolls tracks vertically!)
 // - Windowed Audio Waveform Canvas fetched on demand from /api/waveform/window
-// - Direct Manipulation: drag move, slip-trim edges, top-corner fade envelopes, F8 magnetic snap
+// - Role-appropriate quiet track headers (Track Motion icon, Eye, Mute, Solo, Lock, Rename, Delete)
+// - Cross-track drag, slip-trim edges, separated corner fade dots, keyboard nudge & context menu
 
 import { api, fmtShortTime } from "./api.js";
 
 const ROLE_COLORS = {
-  dialogue: "#2A8F73",
-  sign_tl: "#C48A18",
-  pip: "#4B86B4",
-  main_video: "#3E7A69",
-  fx: "#A45D8B",
-  bgm: "#1F7A63",
-  sfx: "#DC3E2E",
+  dialogue: "#4D9BFF",
+  sign_tl: "#EAB308",
+  pip: "#60A5FA",
+  main_video: "#94A3B8",
+  fx: "#C084FC",
+  bgm: "#34D399",
+  sfx: "#F87171",
 };
+
+const SVG_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+const SVG_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22"/></svg>';
+const SVG_LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const SVG_MOTION = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="12" height="12" rx="1.5"/><path d="M12 12l8-6v12l-8-6z" opacity="0.55"/></svg>';
 
 export class TimelineView {
   constructor(app) {
@@ -27,6 +33,7 @@ export class TimelineView {
     this.lanesWrap = document.getElementById("tl-lanes-wrap");
     this.lanesInner = document.getElementById("tl-lanes-inner");
     this.playheadEl = document.getElementById("tl-playhead");
+    this.playheadCapEl = document.getElementById("tl-playhead-cap");
     this.snapGuideEl = document.getElementById("tl-snap-guide");
     this.loopRulerEl = document.getElementById("tl-loop-ruler");
     this.loopLanesEl = document.getElementById("tl-loop-lanes");
@@ -39,7 +46,6 @@ export class TimelineView {
     this.initializedFit = false;
     this.drag = null;
 
-    // Debounced waveform cache
     this.waveCache = { key: "", assetId: "", startMs: 0, endMs: 0, peaks: [] };
     this.waveTimer = null;
     this.waveAbort = null;
@@ -56,15 +62,12 @@ export class TimelineView {
   durationMs() {
     return Math.max(1000, this.app.project.duration_ms || 60000);
   }
-
   widthPx() {
     return Math.max(100, this.viewport.clientWidth);
   }
-
   msToX(ms) {
     return ((ms - this.visStartMs) / Math.max(100, this.visSpanMs)) * this.widthPx();
   }
-
   xToMs(x) {
     return this.visStartMs + (x / this.widthPx()) * this.visSpanMs;
   }
@@ -81,7 +84,7 @@ export class TimelineView {
     } else {
       this.zoomLbl.textContent = `${Math.round(this.visSpanMs / 60000)}m window`;
     }
-    const thumbW = Math.max(24, ratio * this.widthPx());
+    const thumbW = Math.max(28, ratio * this.widthPx());
     const maxScroll = Math.max(1, dur - this.visSpanMs);
     const thumbX = (this.visStartMs / maxScroll) * (this.widthPx() - thumbW);
     this.scrollThumb.style.width = `${thumbW}px`;
@@ -144,11 +147,7 @@ export class TimelineView {
     let guide = null;
     for (const p of this.collectSnapPoints(excludeId)) {
       const d = Math.abs(p - rawMs);
-      if (d < bestD) {
-        bestD = d;
-        best = p;
-        guide = p;
-      }
+      if (d < bestD) { bestD = d; best = p; guide = p; }
     }
     return { ms: best, guide };
   }
@@ -176,45 +175,97 @@ export class TimelineView {
       row.addEventListener("click", () => {
         this.app.activeTrackId = tr.id;
         this.renderHeaders();
+        this.app.inspector.updateTargetBanner();
       });
 
       const dot = document.createElement("span");
       dot.className = "tl-track-dot";
-      dot.style.background = ROLE_COLORS[tr.role] || "#2A8F73";
+      dot.style.background = ROLE_COLORS[tr.role] || "#4D9BFF";
 
       const name = document.createElement("span");
       name.className = "tl-track-name";
       name.textContent = tr.name;
-      name.title = tr.name;
+      name.setAttribute("data-tip", `${tr.name}::Double-click to rename this track`);
+      name.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        const inp = document.createElement("input");
+        inp.className = "text-input";
+        inp.style.padding = "2px 5px";
+        inp.style.height = "24px";
+        inp.value = tr.name;
+        name.replaceWith(inp);
+        inp.focus();
+        inp.select();
+        const commit = () => {
+          const val = inp.value.trim();
+          if (val && val !== tr.name) { tr.name = val; this.app.commitProject("Rename track"); }
+          else this.renderHeaders();
+        };
+        inp.addEventListener("blur", commit);
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") inp.blur();
+          if (e.key === "Escape") this.renderHeaders();
+        });
+      });
 
       const msv = document.createElement("div");
       msv.className = "msv-group";
-      const makeBtn = (lbl, isOn, extraCls, onClick) => {
+      const makeBtn = (htmlOrTxt, cls, isOn, ariaLabel, tip, onClick) => {
         const b = document.createElement("button");
-        b.className = `msv-btn ${extraCls}` + (isOn ? " on" : "");
-        b.textContent = lbl;
-        b.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          onClick();
-        });
+        b.className = `msv-btn ${cls}` + (isOn ? " on" : "");
+        if (htmlOrTxt.startsWith("<")) b.innerHTML = htmlOrTxt;
+        else b.textContent = htmlOrTxt;
+        b.setAttribute("aria-label", ariaLabel);
+        b.setAttribute("aria-pressed", isOn ? "true" : "false");
+        b.setAttribute("data-tip", tip);
+        b.addEventListener("click", (ev) => { ev.stopPropagation(); onClick(); });
         return b;
       };
+
+      if (tr.kind === "audio") {
+        msv.appendChild(
+          makeBtn("M", "muted", tr.muted, `Mute ${tr.name}`, `Mute Track::Silence ${tr.name}`, () => {
+            tr.muted = !tr.muted;
+            this.app.commitProject(`Toggle mute: ${tr.name}`);
+          })
+        );
+      } else {
+        const hasMotion = Boolean(tr.motion?.enabled && (tr.motion.keyframes?.length || 0) > 0);
+        msv.appendChild(
+          makeBtn(
+            SVG_MOTION,
+            "motion",
+            hasMotion,
+            `Track Motion for ${tr.name}`,
+            `Track Motion::Animate ${tr.name} with Sony Vegas position, scale, rotation & keyframes`,
+            () => this.app.openTrackMotion("track", tr.id, true)
+          )
+        );
+        msv.appendChild(
+          makeBtn(
+            tr.visible ? SVG_EYE : SVG_EYE_OFF,
+            "eye" + (tr.visible ? "" : " hidden-trk"),
+            !tr.visible,
+            `${tr.visible ? "Hide" : "Show"} ${tr.name}`,
+            `Visibility::Show or hide ${tr.name} in preview & export`,
+            () => {
+              tr.visible = !tr.visible;
+              this.app.commitProject(`Toggle visibility: ${tr.name}`);
+            }
+          )
+        );
+      }
+
       msv.appendChild(
-        makeBtn("M", tr.muted, "muted", () => {
-          tr.muted = !tr.muted;
-          this.app.commitProject(`Toggle mute: ${tr.name}`);
-        })
-      );
-      msv.appendChild(
-        makeBtn("S", tr.solo, "", () => {
+        makeBtn("S", "solo", tr.solo, `Solo ${tr.name}`, `Solo Track::Isolate ${tr.name} (dims other tracks)`, () => {
           tr.solo = !tr.solo;
           this.app.commitProject(`Toggle solo: ${tr.name}`);
         })
       );
       msv.appendChild(
-        makeBtn("V", tr.visible, "", () => {
-          tr.visible = !tr.visible;
-          this.app.commitProject(`Toggle visible: ${tr.name}`);
+        makeBtn(SVG_LOCK, "lock", tr.locked, `Lock ${tr.name}`, `Lock Track::Prevent accidental dragging or trimming on ${tr.name}`, () => {
+          tr.locked = !tr.locked;
+          this.app.commitProject(`Toggle lock: ${tr.name}`);
         })
       );
 
@@ -233,8 +284,21 @@ export class TimelineView {
     proj.tracks.forEach((tr, ti) => {
       const lane = document.createElement("div");
       lane.className = "tl-lane" + (ti % 2 === 1 ? " alt" : "");
+      lane.dataset.trackId = tr.id;
+      lane.dataset.trackKind = tr.kind;
 
-      // Waveform overlay on Main Audio lane (or Video lane)
+      // Click empty lane space to seek & clear selection
+      lane.addEventListener("pointerdown", (ev) => {
+        if (ev.target !== lane && ev.target !== this.waveCanvas) return;
+        const r = this.viewport.getBoundingClientRect();
+        const ms = this.xToMs(Math.max(0, Math.min(r.width, ev.clientX - r.left)));
+        this.app.preview.seek(ms);
+        this.app.selectedSubId = null;
+        this.app.selectedClipId = null;
+        this.app.activeTrackId = tr.id;
+        this.app.renderAll();
+      });
+
       if (tr.id === "trk_a1" || (tr.kind === "audio" && !this.waveCanvas)) {
         const wc = document.createElement("canvas");
         wc.className = "tl-wave-canvas";
@@ -258,11 +322,12 @@ export class TimelineView {
             (sub.scream_active ? " scream" : "");
           el.style.left = `${x0}px`;
           el.style.width = `${bw}px`;
+          el.tabIndex = 0;
           el.textContent = (sub.text || "(empty)").replace(/\n/g, " ");
-          el.title = `${sub.text || "(empty)"}`;
+          el.setAttribute("data-tip", `${(sub.text || "(empty caption)").slice(0, 60)}::Drag to move · edges trim · corner dots fade · right-click menu`);
 
           this.attachFadeOverlay(el, sub, bw);
-          this.attachEventDrag(el, sub, true, tr.id);
+          this.attachEventDrag(el, sub, true, tr);
           lane.appendChild(el);
         }
       } else {
@@ -274,16 +339,16 @@ export class TimelineView {
           const bw = Math.max(6, x1 - x0);
 
           const el = document.createElement("div");
-          const kindCls =
-            tr.kind === "video" ? "video" : tr.kind === "overlay" ? "overlay" : tr.kind === "fx" ? "fx" : "video";
-          el.className =
-            `tl-event ${kindCls}` + (cl.id === this.app.selectedClipId ? " selected" : "");
+          const kindCls = tr.kind === "video" ? "video" : tr.kind === "overlay" ? "overlay" : tr.kind === "fx" ? "fx" : "video";
+          el.className = `tl-event ${kindCls}` + (cl.id === this.app.selectedClipId ? " selected" : "");
           el.style.left = `${x0}px`;
           el.style.width = `${bw}px`;
-          if (x0 < 0) el.style.paddingLeft = `${Math.abs(x0) + 10}px`;
+          el.tabIndex = 0;
+          if (x0 < 0) el.style.paddingLeft = `${Math.abs(x0) + 12}px`;
           el.textContent = cl.label || cl.kind;
+          el.setAttribute("data-tip", `${cl.label || cl.kind}::Drag to move · edges slip-trim · corner dots fade · right-click menu`);
           this.attachFadeOverlay(el, cl, bw);
-          this.attachEventDrag(el, cl, false, tr.id);
+          this.attachEventDrag(el, cl, false, tr);
           lane.appendChild(el);
         }
       }
@@ -303,57 +368,83 @@ export class TimelineView {
       el.insertAdjacentHTML(
         "beforeend",
         `<svg class="tl-fade-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
-          ${fi > 0 ? `<polygon points="0,0 ${fiFrac},0 0,100" fill="rgba(0,0,0,0.38)"/><line x1="0" y1="100" x2="${fiFrac}" y2="0" stroke="rgba(255,255,255,0.8)" stroke-width="2"/>` : ""}
-          ${fo > 0 ? `<polygon points="${foFrac},0 100,0 100,100" fill="rgba(0,0,0,0.38)"/><line x1="${foFrac}" y1="0" x2="100" y2="100" stroke="rgba(255,255,255,0.8)" stroke-width="2"/>` : ""}
+          ${fi > 0 ? `<polygon points="0,0 ${fiFrac},0 0,100" fill="rgba(0,0,0,0.4)"/><line x1="0" y1="100" x2="${fiFrac}" y2="0" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>` : ""}
+          ${fo > 0 ? `<polygon points="${foFrac},0 100,0 100,100" fill="rgba(0,0,0,0.4)"/><line x1="${foFrac}" y1="0" x2="100" y2="100" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>` : ""}
         </svg>`
       );
     }
-    if (bw >= 24) {
+    if (bw >= 26) {
       const hl = document.createElement("div");
       hl.className = "tl-trim-handle left";
       hl.dataset.mode = "trim-l";
+      hl.setAttribute("data-tip", "Trim Start::Drag to trim event start");
       const hr = document.createElement("div");
       hr.className = "tl-trim-handle right";
       hr.dataset.mode = "trim-r";
+      hr.setAttribute("data-tip", "Trim End::Drag to trim event end");
       el.append(hl, hr);
     }
-    if (bw >= 44) {
+    if (bw >= 48) {
       const fl = document.createElement("div");
       fl.className = "tl-fade-handle in";
       fl.dataset.mode = "fade-in";
-      fl.title = "Drag to adjust Fade In";
+      fl.setAttribute("data-tip", "Fade In::Drag top-left dot right to adjust fade-in duration");
       const fr = document.createElement("div");
       fr.className = "tl-fade-handle out";
       fr.dataset.mode = "fade-out";
-      fr.title = "Drag to adjust Fade Out";
+      fr.setAttribute("data-tip", "Fade Out::Drag top-right dot left to adjust fade-out duration");
       el.append(fl, fr);
     }
   }
 
-  attachEventDrag(el, item, isSub, trackId) {
+  attachEventDrag(el, item, isSub, track) {
+    el.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.app.activeTrackId = track.id;
+      if (isSub) this.app.selectSub(item.id, false);
+      else { this.app.selectedClipId = item.id; this.app.selectedSubId = null; }
+      this.app.showEventContextMenu(ev.clientX, ev.clientY, item, isSub, track);
+    });
+
+    el.addEventListener("keydown", (ev) => {
+      if (track.locked) return;
+      if (ev.altKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+        ev.preventDefault();
+        const delta = ev.key === "ArrowLeft" ? -100 : 100;
+        const dur = item.end_ms - item.start_ms;
+        item.start_ms = Math.max(0, item.start_ms + delta);
+        item.end_ms = item.start_ms + dur;
+        this.app.commitProject("Nudge event");
+      }
+    });
+
     el.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       ev.stopPropagation();
-      const mode = ev.target.dataset?.mode || "move";
-      el.setPointerCapture(ev.pointerId);
-      this.app.activeTrackId = trackId;
+      this.app.activeTrackId = track.id;
       if (isSub) {
         this.app.selectSub(item.id, false);
       } else {
         this.app.selectedClipId = item.id;
         this.app.selectedSubId = null;
       }
+      if (track.locked) return;
+      const mode = ev.target.dataset?.mode || "move";
+      el.setPointerCapture(ev.pointerId);
       this.drag = {
         mode,
         isSub,
         item,
         el,
         startX: ev.clientX,
+        startY: ev.clientY,
         origStart: item.start_ms,
         origEnd: item.end_ms,
         origSrcIn: item.source_in_ms || 0,
         origFadeIn: item.fade_in_ms || 0,
         origFadeOut: item.fade_out_ms || 0,
+        targetTrackId: track.id,
         moved: false,
       };
       el.classList.add("dragging");
@@ -362,7 +453,7 @@ export class TimelineView {
     el.addEventListener("pointermove", (ev) => {
       if (!this.drag || this.drag.item.id !== item.id) return;
       const dxPx = ev.clientX - this.drag.startX;
-      if (Math.abs(dxPx) > 2) this.drag.moved = true;
+      if (Math.abs(dxPx) > 2 || Math.abs(ev.clientY - this.drag.startY) > 6) this.drag.moved = true;
       const dMs = (dxPx / this.widthPx()) * this.visSpanMs;
       let guideMs = null;
 
@@ -373,6 +464,17 @@ export class TimelineView {
         guideMs = sn.guide;
         item.start_ms = Math.round(sn.ms);
         item.end_ms = Math.round(sn.ms + dur);
+
+        // Cross-track drop highlight
+        document.querySelectorAll(".tl-lane").forEach((l) => l.classList.remove("drop-target"));
+        const under = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => n.classList?.contains("tl-lane"));
+        if (under) {
+          const wantKind = isSub ? "subtitle" : track.kind;
+          if (under.dataset.trackKind === wantKind) {
+            under.classList.add("drop-target");
+            this.drag.targetTrackId = under.dataset.trackId;
+          }
+        }
       } else if (this.drag.mode === "trim-l") {
         const rawS = Math.max(0, Math.min(this.drag.origEnd - 150, this.drag.origStart + dMs));
         const sn = this.snapMs(rawS, item.id);
@@ -412,8 +514,12 @@ export class TimelineView {
       const d = this.drag;
       this.drag = null;
       d.el.classList.remove("dragging");
+      document.querySelectorAll(".tl-lane").forEach((l) => l.classList.remove("drop-target"));
       this.snapGuideEl.style.display = "none";
       if (d.moved) {
+        if (d.mode === "move" && d.targetTrackId && d.targetTrackId !== item.track_id) {
+          item.track_id = d.targetTrackId;
+        }
         this.app.commitProject(
           d.mode === "move" ? "Move timeline event" : d.mode.startsWith("fade") ? "Adjust event fade" : "Trim event"
         );
@@ -438,22 +544,19 @@ export class TimelineView {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, r.width, r.height);
 
-    const isDark = document.documentElement.dataset.theme === "amoled";
-    const tickCol = isDark ? "rgba(161,181,175,0.32)" : "rgba(61,75,71,0.28)";
-    const textCol = isDark ? "#8AA099" : "#4D5E58";
+    const cs = getComputedStyle(document.documentElement);
+    const tickCol = cs.getPropertyValue("--ruler-tick").trim() || "rgba(180,184,196,0.34)";
+    const textCol = cs.getPropertyValue("--ruler-text").trim() || "#B4B8C4";
+    const markerCol = cs.getPropertyValue("--accent").trim() || "#C9352B";
     const forceHours = this.durationMs() >= 3600000;
 
-    // Adaptive tick spacing
     const steps = [250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1200000, 1800000];
     let majorMs = steps[steps.length - 1];
     for (const s of steps) {
-      if ((s / this.visSpanMs) * r.width >= 78) {
-        majorMs = s;
-        break;
-      }
+      if ((s / this.visSpanMs) * r.width >= 90) { majorMs = s; break; }
     }
     const first = Math.floor(this.visStartMs / majorMs) * majorMs;
-    ctx.font = '500 10.5px "JetBrains Mono", monospace';
+    ctx.font = '500 12px "JetBrains Mono", monospace';
     ctx.fillStyle = textCol;
     ctx.strokeStyle = tickCol;
     ctx.lineWidth = 1;
@@ -462,12 +565,11 @@ export class TimelineView {
       if (t < 0) continue;
       const x = Math.round(this.msToX(t)) + 0.5;
       ctx.beginPath();
-      ctx.moveTo(x, r.height - 11);
+      ctx.moveTo(x, r.height - 10);
       ctx.lineTo(x, r.height);
       ctx.stroke();
-      ctx.fillText(fmtShortTime(t, forceHours), x + 4, 13);
+      ctx.fillText(fmtShortTime(t, forceHours), x + 4, 15);
 
-      // Minor ticks
       const minor = majorMs / 4;
       for (let k = 1; k < 4; k++) {
         const mx = Math.round(this.msToX(t + minor * k)) + 0.5;
@@ -478,15 +580,14 @@ export class TimelineView {
       }
     }
 
-    // Markers
     for (const m of this.app.project.markers || []) {
       const mx = this.msToX(m.time_ms);
-      if (mx < -4 || mx > r.width + 4) continue;
-      ctx.fillStyle = isDark ? "#F25543" : "#DC3E2E";
+      if (mx < -6 || mx > r.width + 6) continue;
+      ctx.fillStyle = markerCol;
       ctx.beginPath();
-      ctx.moveTo(mx - 4, 0);
-      ctx.lineTo(mx + 4, 0);
-      ctx.lineTo(mx, 8);
+      ctx.moveTo(mx - 5, 0);
+      ctx.lineTo(mx + 5, 0);
+      ctx.lineTo(mx, 9);
       ctx.closePath();
       ctx.fill();
     }
@@ -494,8 +595,11 @@ export class TimelineView {
 
   renderPlayheadAndLoop() {
     const phX = this.msToX(this.app.playheadMs);
+    const vis = phX >= -2 && phX <= this.widthPx() + 2;
     this.playheadEl.style.left = `${phX}px`;
-    this.playheadEl.style.display = phX >= -2 && phX <= this.widthPx() + 2 ? "block" : "none";
+    this.playheadEl.style.display = vis ? "block" : "none";
+    this.playheadCapEl.style.left = `${phX}px`;
+    this.playheadCapEl.style.display = vis ? "block" : "none";
 
     const { loopInMs, loopOutMs } = this.app;
     if (loopInMs != null && loopOutMs != null && loopOutMs > loopInMs) {
@@ -516,14 +620,10 @@ export class TimelineView {
   scheduleWaveformFetch() {
     const asset = this.app.project.assets.find((a) => a.kind === "video" || a.kind === "audio");
     if (!asset) return;
-    // Cap request to 120s around viewport start so even a 4h VOD responds in ~120ms!
     const startMs = Math.max(0, Math.round(this.visStartMs));
     const endMs = Math.min(this.durationMs(), startMs + Math.min(120000, Math.round(this.visSpanMs)));
     const key = `${asset.id}:${Math.round(startMs / 500)}:${Math.round(endMs / 500)}`;
-    if (this.waveCache.key === key) {
-      this.renderWaveform();
-      return;
-    }
+    if (this.waveCache.key === key) { this.renderWaveform(); return; }
     clearTimeout(this.waveTimer);
     this.waveTimer = setTimeout(async () => {
       if (this.waveAbort) this.waveAbort.abort();
@@ -535,7 +635,7 @@ export class TimelineView {
           this.renderWaveform();
         }
       } catch {
-        // Ignore aborted window requests during rapid zoom/pan
+        // Ignore aborted requests during rapid zoom/pan
       }
     }, 120);
   }
@@ -547,18 +647,17 @@ export class TimelineView {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(r.width * dpr));
     const h = Math.max(1, Math.round(r.height * dpr));
-    if (wc.width !== w || wc.height !== h) {
-      wc.width = w;
-      wc.height = h;
-    }
+    if (wc.width !== w || wc.height !== h) { wc.width = w; wc.height = h; }
     const ctx = wc.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, r.width, r.height);
 
     const peaks = this.waveCache.peaks;
     if (!peaks || !peaks.length) return;
-    const isDark = document.documentElement.dataset.theme === "amoled";
-    ctx.fillStyle = isDark ? "rgba(124,217,184,0.48)" : "rgba(23,99,80,0.42)";
+    const fill = getComputedStyle(document.documentElement).getPropertyValue("--wave-fill").trim() || "#6AA9FF";
+    ctx.save();
+    ctx.globalAlpha = 0.56;
+    ctx.fillStyle = fill;
 
     const mid = r.height * 0.5;
     const span = Math.max(1, this.waveCache.endMs - this.waveCache.startMs);
@@ -572,10 +671,10 @@ export class TimelineView {
       const barW = Math.max(1.2, x1 - x0 - 0.6);
       ctx.fillRect(x0, mid - amp, barW, Math.max(1.5, amp * 2));
     }
+    ctx.restore();
   }
 
   wireEvents() {
-    // Ruler scrub
     let scrubbing = false;
     const scrubTo = (ev) => {
       const r = this.rulerWrap.getBoundingClientRect();
@@ -583,44 +682,53 @@ export class TimelineView {
       this.app.preview.seek(ms);
       this.renderPlayheadAndLoop();
       this.app.updateTimecodeUI();
+      if (!this.app.tmDrawer.hidden) this.app.refreshMotionViews();
     };
     this.rulerWrap.addEventListener("pointerdown", (ev) => {
       scrubbing = true;
       this.rulerWrap.setPointerCapture(ev.pointerId);
       scrubTo(ev);
     });
-    this.rulerWrap.addEventListener("pointermove", (ev) => {
-      if (scrubbing) scrubTo(ev);
-    });
+    this.rulerWrap.addEventListener("pointermove", (ev) => { if (scrubbing) scrubTo(ev); });
     this.rulerWrap.addEventListener("pointerup", () => (scrubbing = false));
     this.rulerWrap.addEventListener("pointercancel", () => (scrubbing = false));
 
-    // Wheel zoom (Ctrl+Wheel or plain Wheel) + Shift+Wheel pan
+    // Wheel: Ctrl+Wheel or Ruler-Wheel zooms horizontally; plain vertical wheel scrolls tracks naturally!
     this.viewport.addEventListener(
       "wheel",
       (ev) => {
-        ev.preventDefault();
-        const r = this.viewport.getBoundingClientRect();
-        const frac = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
-        if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
-          const pan = (ev.deltaX || ev.deltaY) * (this.visSpanMs / r.width) * 0.85;
-          this.visStartMs += pan;
-          this.clampView();
-          this.render();
-        } else {
+        const overRuler = ev.target.closest?.("#tl-ruler-wrap");
+        if (ev.ctrlKey || overRuler) {
+          ev.preventDefault();
+          const r = this.viewport.getBoundingClientRect();
+          const frac = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
           const factor = ev.deltaY < 0 ? 1.28 : 1 / 1.28;
           this.zoomAt(factor, frac);
+        } else if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+          ev.preventDefault();
+          const r = this.viewport.getBoundingClientRect();
+          this.visStartMs += (ev.deltaX || ev.deltaY) * (this.visSpanMs / r.width) * 0.85;
+          this.clampView();
+          this.render();
         }
       },
       { passive: false }
     );
 
-    // Sync header scroll with lanes scroll
     this.lanesWrap.addEventListener("scroll", () => {
       this.headerList.scrollTop = this.lanesWrap.scrollTop;
     });
 
-    // Horizontal scrollbar thumb drag
+    // Click scrollbar track to jump
+    this.scrollbar.addEventListener("pointerdown", (ev) => {
+      if (ev.target === this.scrollThumb) return;
+      const r = this.scrollbar.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
+      this.visStartMs = frac * this.durationMs() - this.visSpanMs * 0.5;
+      this.clampView();
+      this.render();
+    });
+
     let sbDrag = null;
     this.scrollThumb.addEventListener("pointerdown", (ev) => {
       ev.stopPropagation();
@@ -630,8 +738,7 @@ export class TimelineView {
     this.scrollThumb.addEventListener("pointermove", (ev) => {
       if (!sbDrag) return;
       const dx = ev.clientX - sbDrag.x;
-      const msPerPx = this.durationMs() / this.widthPx();
-      this.visStartMs = sbDrag.start + dx * msPerPx;
+      this.visStartMs = sbDrag.start + dx * (this.durationMs() / this.widthPx());
       this.clampView();
       this.render();
     });

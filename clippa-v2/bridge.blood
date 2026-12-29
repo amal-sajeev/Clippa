@@ -65,6 +65,10 @@ pub struct NativeSubDraw {
     pub chromatic_aberration: f32 = 0.0
     pub directional_blur: f32 = 0.0
     pub directional_blur_angle: f32 = 0.0
+    pub skew_x_deg: f32 = 0.0
+    pub skew_y_deg: f32 = 0.0
+    pub anchor_x: f32 = 0.0
+    pub anchor_y: f32 = 0.0
 }
 
 @repr(C)

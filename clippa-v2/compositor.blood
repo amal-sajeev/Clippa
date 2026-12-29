@@ -54,6 +54,132 @@ priv fn utf8_char_count(s: str) -> u64 {
     count
 }
 
+/// Evaluated Sony Vegas Track Motion transform state at a specific timestamp.
+@derive(Copy)
+pub struct EvalMotion {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub scale_x: f32 = 100.0
+    pub scale_y: f32 = 100.0
+    pub rotation_deg: f32 = 0.0
+    pub skew_x_deg: f32 = 0.0
+    pub skew_y_deg: f32 = 0.0
+    pub anchor_x: f32 = 0.0
+    pub anchor_y: f32 = 0.0
+    pub opacity: f32 = 1.0
+}
+
+priv fn motion_ease(curve: str, raw_t: f32) -> f32 {
+    let t = std.f32.clamp(raw_t, 0.0, 1.0)
+    if curve == "hold" {
+        if t >= 1.0 { 1.0 } else { 0.0 }
+    } else if curve == "fast" {
+        ease_out_cubic(t)
+    } else if curve == "slow" {
+        ease_in_cubic(t)
+    } else if curve == "smooth" {
+        t * t * (3.0 - 2.0 * t)
+    } else if curve == "sharp" {
+        if t < 0.5 { 4.0 * t * t * t } else {
+            let u = -2.0 * t + 2.0
+            1.0 - (u * u * u) * 0.5
+        }
+    } else if curve == "overshoot" {
+        ease_out_back(t)
+    } else if curve == "bounce" {
+        bounce_out(t)
+    } else {
+        t
+    }
+}
+
+priv fn kf_to_eval(kf: MotionKeyframe) -> EvalMotion {
+    EvalMotion {
+        x: kf.x.to_f32()
+        y: kf.y.to_f32()
+        scale_x: kf.scale_x.to_f32()
+        scale_y: kf.scale_y.to_f32()
+        rotation_deg: kf.rotation_deg.to_f32()
+        skew_x_deg: kf.skew_x_deg.to_f32()
+        skew_y_deg: kf.skew_y_deg.to_f32()
+        anchor_x: kf.anchor_x.to_f32()
+        anchor_y: kf.anchor_y.to_f32()
+        opacity: kf.opacity.to_f32()
+    }
+}
+
+/// Evaluates Sony Vegas Track Motion keyframes at `t_ms`, clamping outside keyframe bounds.
+pub fn evaluate_motion_at(cfg: TrackMotionConfig, t_ms: i64) -> EvalMotion {
+    if !cfg.enabled || cfg.keyframes.is_empty() {
+        return EvalMotion {}
+    }
+    let sorted = cfg.keyframes.clone()
+    sorted.sort_by { a, b =>
+        if a.time_ms < b.time_ms {
+            Ordering.Less
+        } else if a.time_ms > b.time_ms {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    let n = sorted.len()
+    if n == 1u64 || t_ms <= sorted[0].time_ms {
+        return kf_to_eval(sorted[0])
+    }
+    if t_ms >= sorted[n - 1u64].time_ms {
+        return kf_to_eval(sorted[n - 1u64])
+    }
+    for i in 0..(n - 1u64) {
+        let a = sorted[i]
+        let b = sorted[i + 1u64]
+        if t_ms >= a.time_ms && t_ms <= b.time_ms {
+            let span = b.time_ms - a.time_ms
+            if span <= 0 {
+                return kf_to_eval(b)
+            }
+            let u = motion_ease(a.interp, (t_ms - a.time_ms).to_f32() / span.to_f32())
+            return EvalMotion {
+                x: std.f32.lerp(a.x.to_f32(), b.x.to_f32(), u)
+                y: std.f32.lerp(a.y.to_f32(), b.y.to_f32(), u)
+                scale_x: std.f32.lerp(a.scale_x.to_f32(), b.scale_x.to_f32(), u)
+                scale_y: std.f32.lerp(a.scale_y.to_f32(), b.scale_y.to_f32(), u)
+                rotation_deg: std.f32.lerp(a.rotation_deg.to_f32(), b.rotation_deg.to_f32(), u)
+                skew_x_deg: std.f32.lerp(a.skew_x_deg.to_f32(), b.skew_x_deg.to_f32(), u)
+                skew_y_deg: std.f32.lerp(a.skew_y_deg.to_f32(), b.skew_y_deg.to_f32(), u)
+                anchor_x: std.f32.lerp(a.anchor_x.to_f32(), b.anchor_x.to_f32(), u)
+                anchor_y: std.f32.lerp(a.anchor_y.to_f32(), b.anchor_y.to_f32(), u)
+                opacity: std.f32.clamp(std.f32.lerp(a.opacity.to_f32(), b.opacity.to_f32(), u), 0.0, 1.0)
+            }
+        }
+    }
+    kf_to_eval(sorted[n - 1u64])
+}
+
+priv fn find_track_motion(proj: ProjectData, track_id: str) -> Option<TrackMotionConfig> {
+    for tr in proj.tracks {
+        if tr.id == track_id {
+            return .Some(tr.motion.clone())
+        }
+    }
+    .None
+}
+
+priv fn apply_track_motion_to_layer(mut spec: NativeLayerDraw, m: EvalMotion, wf: f32, hf: f32) {
+    let sx = std.f32.max(0.05, m.scale_x / 100.0)
+    let sy = std.f32.max(0.05, m.scale_y / 100.0)
+    let cx = spec.dst_x + spec.dst_w * 0.5 + m.anchor_x * (wf / 1920.0)
+    let cy = spec.dst_y + spec.dst_h * 0.5 + m.anchor_y * (hf / 1080.0)
+    let nw = spec.dst_w * sx
+    let nh = spec.dst_h * sy
+    spec.dst_x = cx - nw * 0.5 + m.x * (wf / 1920.0) - m.anchor_x * (wf / 1920.0)
+    spec.dst_y = cy - nh * 0.5 + m.y * (hf / 1080.0) - m.anchor_y * (hf / 1080.0)
+    spec.dst_w = nw
+    spec.dst_h = nh
+    spec.rotation_deg = spec.rotation_deg + m.rotation_deg
+    spec.opacity = std.f32.clamp(spec.opacity * m.opacity, 0.0, 1.0)
+}
+
 /// Instantaneous subtitle animation & kinetic emphasis state.
 @derive(Copy)
 pub struct SubAnimState {
@@ -636,6 +762,10 @@ priv fn composite_frame_rgba(
                     spec.tint_strength = fx_tint_str
                 }
                 if fx_invert != 0u32 { spec.invert_cursed = 1u32 }
+                if find_track_motion(proj, cl.track_id) is .Some(tm) && tm.enabled {
+                    let mv = evaluate_motion_at(tm, now_ms)
+                    apply_track_motion_to_layer(mut spec, mv, wf, hf)
+                }
 
                 let pb = std.bytes.of_str(path)
                 let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), if is_img { 1u32 } else { 0u32 }, spec)
@@ -669,6 +799,10 @@ priv fn composite_frame_rgba(
             if track_kind_of(proj, cl.track_id) != "overlay" { continue }
             if find_asset_path_and_kind(proj, cl.asset_id) is .Some((path, is_img)) {
                 let spec = compute_layer_draw_spec(cl, wf, hf, now_ms, speech)
+                if find_track_motion(proj, cl.track_id) is .Some(tm) && tm.enabled {
+                    let mv = evaluate_motion_at(tm, now_ms)
+                    apply_track_motion_to_layer(mut spec, mv, wf, hf)
+                }
                 let pb = std.bytes.of_str(path)
                 let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), if is_img { 1u32 } else { 0u32 }, spec)
             }
@@ -697,6 +831,33 @@ priv fn composite_frame_rgba(
         let st = resolve_subtitle_style(proj, sub)
         let display_text = if st.uppercase { ascii_upper_str(sub.text) } else { sub.text.clone() }
         let anim = compute_sub_anim_state(st, sub, now_ms, utf8_char_count(display_text))
+        let sm = evaluate_motion_at(sub.motion, now_ms - sub.start_ms)
+        let tm_opt: Option<TrackMotionConfig> = if sub.track_id is .Some(tid) {
+            find_track_motion(proj, tid)
+        } else {
+            .None
+        }
+        let tm = if tm_opt is .Some(cfg) { evaluate_motion_at(cfg, now_ms) } else { EvalMotion {} }
+        let m_x = sm.x + tm.x
+        let m_y = sm.y + tm.y
+        let m_sx = (sm.scale_x / 100.0) * (tm.scale_x / 100.0)
+        let m_sy = (sm.scale_y / 100.0) * (tm.scale_y / 100.0)
+        let m_rot = sm.rotation_deg + tm.rotation_deg
+        let m_skew_x = sm.skew_x_deg + tm.skew_x_deg
+        let m_skew_y = sm.skew_y_deg + tm.skew_y_deg
+        let m_anchor_x = sm.anchor_x + tm.anchor_x
+        let m_anchor_y = sm.anchor_y + tm.anchor_y
+        let m_opacity = sm.opacity * tm.opacity
+
+        let eff_glow = st.effects.outer_glow.to_f32()
+        let eff_glow_rgba = parse_hex_rgba(st.effects.outer_glow_color, 1.0)
+        if sub.motion.enabled && sub.motion.glow_enabled {
+            eff_glow = std.f32.max(eff_glow, sub.motion.glow_blur.to_f32())
+            eff_glow_rgba = parse_hex_rgba(sub.motion.glow_color, sub.motion.glow_opacity)
+        } else if tm_opt is .Some(tcfg) && tcfg.enabled && tcfg.glow_enabled {
+            eff_glow = std.f32.max(eff_glow, tcfg.glow_blur.to_f32())
+            eff_glow_rgba = parse_hex_rgba(tcfg.glow_color, tcfg.glow_opacity)
+        }
 
         let pos = st.position
         let align_h: u32 = if pos.alignment == "left" {
@@ -739,15 +900,15 @@ priv fn composite_frame_rgba(
 
         let draw_spec = NativeSubDraw {
             font_size: std.f32.max(8.0, font_sz)
-            pos_x: base_x + anim.dx * sx_ref
-            pos_y: base_y + anim.dy * sy_ref
+            pos_x: base_x + (anim.dx + m_x) * sx_ref
+            pos_y: base_y + (anim.dy + m_y) * sy_ref
             max_width: std.f32.max(120.0, max_w)
-            scale_x: st.scale_x.to_f32()
-            scale_y: st.scale_y.to_f32()
-            rotation_deg: st.rotation_deg.to_f32() + anim.rot_deg
+            scale_x: st.scale_x.to_f32() * m_sx
+            scale_y: st.scale_y.to_f32() * m_sy
+            rotation_deg: st.rotation_deg.to_f32() + anim.rot_deg + m_rot
             letter_spacing: st.letter_spacing.to_f32() * sx_ref
             line_height_mult: st.line_height.to_f32()
-            opacity: std.f32.clamp(st.opacity.to_f32() * anim.opacity, 0.0, 1.0)
+            opacity: std.f32.clamp(st.opacity.to_f32() * anim.opacity * m_opacity, 0.0, 1.0)
             bold: if st.bold { 1u32 } else { 0u32 }
             italic: if st.italic { 1u32 } else { 0u32 }
             underline: if st.underline { 1u32 } else { 0u32 }
@@ -765,13 +926,17 @@ priv fn composite_frame_rgba(
             bg_radius: st.background_box.border_radius.to_f32() * sy_ref
             bg_border_w: st.background_box.border_width.to_f32() * sy_ref
             gaussian_blur: st.effects.gaussian_blur.to_f32() * sy_ref + anim.blur * sy_ref
-            outer_glow: st.effects.outer_glow.to_f32() * sy_ref
-            outer_glow_rgba: parse_hex_rgba(st.effects.outer_glow_color, 1.0)
+            outer_glow: eff_glow * sy_ref
+            outer_glow_rgba: eff_glow_rgba
             neon_glow: st.effects.neon_glow.to_f32() * sy_ref
             neon_glow_rgba: parse_hex_rgba(st.effects.neon_glow_color, 1.0)
             chromatic_aberration: st.effects.chromatic_aberration.to_f32() * sx_ref
             directional_blur: st.effects.directional_blur.to_f32() * sx_ref
             directional_blur_angle: st.effects.directional_blur_angle.to_f32()
+            skew_x_deg: m_skew_x
+            skew_y_deg: m_skew_y
+            anchor_x: m_anchor_x * sx_ref
+            anchor_y: m_anchor_y * sy_ref
         }
 
         let n_strokes: Vec<NativeStroke> = []
@@ -783,6 +948,21 @@ priv fn composite_frame_rgba(
             })
         }
         let n_shadows: Vec<NativeShadow> = []
+        if sub.motion.enabled && sub.motion.shadow_enabled {
+            n_shadows.push(NativeShadow {
+                offset_x: sub.motion.shadow_x.to_f32() * sx_ref
+                offset_y: sub.motion.shadow_y.to_f32() * sy_ref
+                blur: sub.motion.shadow_blur.to_f32() * sy_ref
+                rgba: parse_hex_rgba(sub.motion.shadow_color, sub.motion.shadow_opacity)
+            })
+        } else if tm_opt is .Some(tcfg) && tcfg.enabled && tcfg.shadow_enabled {
+            n_shadows.push(NativeShadow {
+                offset_x: tcfg.shadow_x.to_f32() * sx_ref
+                offset_y: tcfg.shadow_y.to_f32() * sy_ref
+                blur: tcfg.shadow_blur.to_f32() * sy_ref
+                rgba: parse_hex_rgba(tcfg.shadow_color, tcfg.shadow_opacity)
+            })
+        }
         for sh in st.shadows {
             n_shadows.push(NativeShadow {
                 offset_x: sh.offset_x.to_f32() * sx_ref

@@ -68,6 +68,10 @@ typedef struct ClippaSubDrawC {
     float    chromatic_aberration;
     float    directional_blur;
     float    directional_blur_angle;
+    float    skew_x_deg;
+    float    skew_y_deg;
+    float    anchor_x;
+    float    anchor_y;
 } ClippaSubDrawC;
 
 // Packed media/overlay layer descriptor

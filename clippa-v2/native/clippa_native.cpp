@@ -1100,13 +1100,16 @@ public:
     HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* ppd) noexcept override { *ppd = 1.0f; return S_OK; }
 
     D2D1_MATRIX_3X2_F build_matrix(float bx, float by, float dx, float dy) const {
-        float sx = std::max(0.1f, spec->scale_x / 100.0f);
-        float sy = std::max(0.1f, spec->scale_y / 100.0f);
+        float sx = std::max(0.05f, spec->scale_x / 100.0f);
+        float sy = std::max(0.05f, spec->scale_y / 100.0f);
+        float px = center_x + spec->anchor_x;
+        float py = center_y + spec->anchor_y;
         D2D1::Matrix3x2F m =
-            D2D1::Matrix3x2F::Translation(bx - center_x, by - center_y) *
+            D2D1::Matrix3x2F::Translation(bx - px, by - py) *
+            D2D1::Matrix3x2F::Skew(spec->skew_x_deg, spec->skew_y_deg, D2D1::Point2F(0.0f, 0.0f)) *
             D2D1::Matrix3x2F::Scale(sx, sy, D2D1::Point2F(0.0f, 0.0f)) *
             D2D1::Matrix3x2F::Rotation(spec->rotation_deg, D2D1::Point2F(0.0f, 0.0f)) *
-            D2D1::Matrix3x2F::Translation(center_x + dx, center_y + dy);
+            D2D1::Matrix3x2F::Translation(px + dx, py + dy);
         return m;
     }
 

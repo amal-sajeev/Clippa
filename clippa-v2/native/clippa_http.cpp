@@ -242,7 +242,7 @@ static void stream_file_with_range(SOCKET sock, const std::wstring& wpath, const
 
     int64_t to_send = total > 0 ? (end - start + 1) : 0;
     const char* ct = mime_for_path(path_hint);
-    const char* cache = is_static ? "public, max-age=300" : "no-store";
+    const char* cache = is_static ? "no-cache" : "no-store";
 
     char hdr[640];
     int hlen = 0;

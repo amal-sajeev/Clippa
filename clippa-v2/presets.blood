@@ -6,7 +6,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 1. Clean Broadcast
     list.push(StylePreset {
-        name: "Clean Broadcast"
+        name: "White / Black"
         category: "Studio"
         style: SubtitleStyle {
             font_family: "Segoe UI"
@@ -26,7 +26,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 2. Double-Outline Cobalt
     list.push(StylePreset {
-        name: "Double-Outline Cobalt"
+        name: "White / Cobalt"
         category: "Speaker"
         style: SubtitleStyle {
             font_family: "Arial Rounded MT Bold"
@@ -47,7 +47,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 3. Double-Outline Amber
     list.push(StylePreset {
-        name: "Double-Outline Amber"
+        name: "White / Amber"
         category: "Speaker"
         style: SubtitleStyle {
             font_family: "Arial Rounded MT Bold"
@@ -68,7 +68,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 4. Double-Outline Mint
     list.push(StylePreset {
-        name: "Double-Outline Mint"
+        name: "White / Mint"
         category: "Speaker"
         style: SubtitleStyle {
             font_family: "Arial Rounded MT Bold"
@@ -89,7 +89,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 5. Condensed On-Screen Label
     list.push(StylePreset {
-        name: "Condensed On-Screen Label"
+        name: "Gold Condensed"
         category: "Callout"
         style: SubtitleStyle {
             font_family: "Arial Rounded MT Bold"
@@ -110,7 +110,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 6. Top Editorial Note
     list.push(StylePreset {
-        name: "Top Editorial Note"
+        name: "Ice Italic"
         category: "Callout"
         style: SubtitleStyle {
             font_family: "Segoe UI"
@@ -130,7 +130,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 7. Minimal Pill Backdrop
     list.push(StylePreset {
-        name: "Minimal Pill Backdrop"
+        name: "Dark Pill Box"
         category: "Classic"
         style: SubtitleStyle {
             font_family: "Segoe UI"
@@ -158,7 +158,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 8. Bold Impact Pop
     list.push(StylePreset {
-        name: "Bold Impact Pop"
+        name: "Yellow Impact"
         category: "Motion"
         style: SubtitleStyle {
             font_family: "Impact"
@@ -179,7 +179,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 9. Karaoke Sweep
     list.push(StylePreset {
-        name: "Karaoke Sweep"
+        name: "Mint Karaoke"
         category: "Motion"
         style: SubtitleStyle {
             font_family: "Segoe UI"
@@ -200,7 +200,7 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
 
     // 10. Cinema Serif Title
     list.push(StylePreset {
-        name: "Cinema Serif Title"
+        name: "White Serif"
         category: "Title"
         style: SubtitleStyle {
             font_family: "Georgia"

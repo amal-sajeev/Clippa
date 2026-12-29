@@ -125,6 +125,42 @@ pub struct StylePreset {
     pub style: SubtitleStyle = SubtitleStyle {}
 }
 
+/// Single keyframe in a Sony Vegas–style Track Motion timeline.
+@derive(std.Json, Eq, Show)
+pub struct MotionKeyframe {
+    pub time_ms: i64 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub scale_x: f64 = 100.0
+    pub scale_y: f64 = 100.0
+    pub rotation_deg: f64 = 0.0
+    pub skew_x_deg: f64 = 0.0
+    pub skew_y_deg: f64 = 0.0
+    pub anchor_x: f64 = 0.0
+    pub anchor_y: f64 = 0.0
+    pub opacity: f64 = 1.0
+    pub interp: str = "smooth"
+}
+
+/// Sony Vegas–style Track Motion transform, keyframe track, 2D shadow, and 2D glow.
+@derive(std.Json, Eq, Show)
+pub struct TrackMotionConfig {
+    pub enabled: bool = false
+    pub lock_aspect: bool = true
+    pub scale_about_center: bool = true
+    pub keyframes: Vec<MotionKeyframe> = []
+    pub shadow_enabled: bool = false
+    pub shadow_color: str = "#000000"
+    pub shadow_opacity: f64 = 0.78
+    pub shadow_blur: f64 = 10.0
+    pub shadow_x: f64 = 6.0
+    pub shadow_y: f64 = 8.0
+    pub glow_enabled: bool = false
+    pub glow_color: str = "#FFFFFF"
+    pub glow_opacity: f64 = 0.75
+    pub glow_blur: f64 = 14.0
+}
+
 /// Single subtitle / caption event on a subtitle track.
 @derive(std.Json, Eq, Show)
 pub struct SubtitleEntry {
@@ -140,6 +176,7 @@ pub struct SubtitleEntry {
     pub highlight_word: str = ""
     pub fade_in_ms: i64 = 0
     pub fade_out_ms: i64 = 0
+    pub motion: TrackMotionConfig = TrackMotionConfig {}
 }
 
 /// Named speaker / voice style profile (assignable via keys 1-9).
@@ -167,6 +204,7 @@ pub struct Track {
     pub auto_duck: bool = false
     pub duck_amount_db: f64 = -12.0
     pub style: SubtitleStyle = SubtitleStyle {}
+    pub motion: TrackMotionConfig = TrackMotionConfig {}
 }
 
 /// Source media item in the Multi-POV Media & Asset Bin.

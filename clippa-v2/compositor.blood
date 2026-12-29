@@ -1,0 +1,807 @@
+namespace clippa
+
+// -----------------------------------------------------------------------------
+// Pure Easing & Kinetic Motion Math (shared 1:1 between Preview & Export)
+// -----------------------------------------------------------------------------
+
+priv fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t
+    1.0 - inv * inv * inv
+}
+
+priv fn ease_in_cubic(t: f32) -> f32 {
+    t * t * t
+}
+
+priv fn ease_out_back(t: f32) -> f32 {
+    let c1: f32 = 1.70158
+    let c3: f32 = c1 + 1.0
+    let u = t - 1.0
+    1.0 + c3 * u * u * u + c1 * u * u
+}
+
+priv fn elastic_out(t: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    std.f32.exp2(-10.0 * t) * std.f32.sin((t - 0.075) * std.f32.TAU / 0.3) + 1.0
+}
+
+priv fn bounce_out(t_in: f32) -> f32 {
+    let t = t_in
+    if t < 1.0 / 2.75 {
+        7.5625 * t * t
+    } else if t < 2.0 / 2.75 {
+        t = t - 1.5 / 2.75
+        7.5625 * t * t + 0.75
+    } else if t < 2.5 / 2.75 {
+        t = t - 2.25 / 2.75
+        7.5625 * t * t + 0.9375
+    } else {
+        t = t - 2.625 / 2.75
+        7.5625 * t * t + 0.984375
+    }
+}
+
+priv fn utf8_char_count(s: str) -> u64 {
+    let count: u64 = 0u64
+    let b: [u8] = s
+    for i in 0..b.len() {
+        // Count non-continuation UTF-8 lead bytes
+        if (b[i] & 0xC0u8) != 0x80u8 {
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Instantaneous subtitle animation & kinetic emphasis state.
+@derive(Copy)
+pub struct SubAnimState {
+    pub opacity: f32 = 1.0
+    pub scale: f32 = 1.0
+    pub rot_deg: f32 = 0.0
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub blur: f32 = 0.0
+    pub reveal_chars: i32 = -1
+    pub karaoke_progress: f32 = -1.0
+}
+
+/// Evaluates entry/exit transitions + continuous Scream shake, wobble, pulse, and wave.
+pub fn compute_sub_anim_state(
+    style: SubtitleStyle,
+    sub: SubtitleEntry,
+    now_ms: i64,
+    char_count: u64,
+) -> SubAnimState {
+    let r = SubAnimState {}
+    let tr = style.transition
+    let elapsed = now_ms - sub.start_ms
+    let remaining = sub.end_ms - now_ms
+    let total_dur = if sub.end_ms > sub.start_ms { (sub.end_ms - sub.start_ms).to_f32() } else { 1000.0 }
+
+    // Entry transition
+    if tr.entry != "none" && tr.entry_duration > 0 && elapsed < tr.entry_duration {
+        let raw_t = std.f32.clamp(elapsed.to_f32() / tr.entry_duration.to_f32(), 0.0, 1.0)
+        if tr.entry == "fade_in" {
+            r.opacity = ease_out_cubic(raw_t)
+        } else if tr.entry == "slide_left" {
+            r.dx = -420.0 * (1.0 - ease_out_cubic(raw_t))
+        } else if tr.entry == "slide_right" {
+            r.dx = 420.0 * (1.0 - ease_out_cubic(raw_t))
+        } else if tr.entry == "slide_bottom" {
+            r.dy = 260.0 * (1.0 - ease_out_cubic(raw_t))
+        } else if tr.entry == "slide_top" {
+            r.dy = -260.0 * (1.0 - ease_out_cubic(raw_t))
+        } else if tr.entry == "scale_up" {
+            r.scale = ease_out_back(raw_t)
+        } else if tr.entry == "scale_down" {
+            r.scale = 2.0 - ease_out_cubic(raw_t)
+        } else if tr.entry == "blur_in" {
+            r.blur = 18.0 * (1.0 - ease_out_cubic(raw_t))
+        } else if tr.entry == "typewriter" {
+            let shown = (char_count.to_f32() * raw_t).to_i32()
+            r.reveal_chars = if shown < 0 { 0 } else { shown }
+        } else if tr.entry == "bounce" {
+            r.dy = 280.0 * (1.0 - elastic_out(raw_t))
+        } else if tr.entry == "drop" {
+            r.dy = -280.0 * (1.0 - bounce_out(raw_t))
+        } else if tr.entry == "rotate_in" {
+            r.rot_deg = 90.0 * (1.0 - ease_out_cubic(raw_t))
+        }
+    }
+
+    // Karaoke progressive highlight spans full clip duration when selected
+    if tr.entry == "karaoke" {
+        r.karaoke_progress = std.f32.clamp(elapsed.to_f32() / total_dur, 0.0, 1.0)
+    }
+
+    // Exit transition
+    if tr.exit != "none" && tr.exit_duration > 0 && remaining < tr.exit_duration {
+        let raw_t = std.f32.clamp(1.0 - (remaining.to_f32() / tr.exit_duration.to_f32()), 0.0, 1.0)
+        if tr.exit == "fade_out" {
+            r.opacity = r.opacity * (1.0 - ease_in_cubic(raw_t))
+        } else if tr.exit == "slide_left" {
+            r.dx = r.dx - 420.0 * ease_in_cubic(raw_t)
+        } else if tr.exit == "slide_right" {
+            r.dx = r.dx + 420.0 * ease_in_cubic(raw_t)
+        } else if tr.exit == "slide_bottom" {
+            r.dy = r.dy + 260.0 * ease_in_cubic(raw_t)
+        } else if tr.exit == "slide_top" {
+            r.dy = r.dy - 260.0 * ease_in_cubic(raw_t)
+        } else if tr.exit == "scale_up" {
+            r.scale = r.scale * (1.0 + ease_in_cubic(raw_t))
+        } else if tr.exit == "scale_down" {
+            r.scale = r.scale * (1.0 - 0.9 * ease_in_cubic(raw_t))
+        } else if tr.exit == "blur_out" {
+            r.blur = r.blur + 18.0 * ease_in_cubic(raw_t)
+        } else if tr.exit == "rotate_out" {
+            r.rot_deg = r.rot_deg - 90.0 * ease_in_cubic(raw_t)
+        }
+    }
+
+    // Sony Vegas top-corner fade-in / fade-out envelopes
+    if sub.fade_in_ms > 0 && elapsed < sub.fade_in_ms {
+        let ft = std.f32.clamp(elapsed.to_f32() / sub.fade_in_ms.to_f32(), 0.0, 1.0)
+        r.opacity = r.opacity * ease_out_cubic(ft)
+    }
+    if sub.fade_out_ms > 0 && remaining < sub.fade_out_ms {
+        let ft = std.f32.clamp(remaining.to_f32() / sub.fade_out_ms.to_f32(), 0.0, 1.0)
+        r.opacity = r.opacity * ease_out_cubic(ft)
+    }
+
+    // Continuous kinetic modifiers (emphasis shake, wobble, pulse, float/wave)
+    let k = style.kinetic
+    let t_s = now_ms.to_f32() / 1000.0
+    if k.shake_amp_x > 0.01 || k.shake_amp_y > 0.01 || k.shake_rot_deg > 0.01 {
+        let ph = t_s * k.shake_freq_hz.to_f32() * std.f32.TAU
+        r.dx = r.dx + std.f32.sin(ph * 1.13) * k.shake_amp_x.to_f32()
+        r.dy = r.dy + std.f32.cos(ph * 1.47 + 0.7) * k.shake_amp_y.to_f32()
+        r.rot_deg = r.rot_deg + std.f32.sin(ph * 0.91 + 1.9) * k.shake_rot_deg.to_f32()
+    }
+    if k.wobble_amp_deg > 0.01 {
+        let ph = t_s * k.wobble_freq_hz.to_f32() * std.f32.TAU
+        r.rot_deg = r.rot_deg + std.f32.sin(ph) * k.wobble_amp_deg.to_f32()
+    }
+    if k.pulse_amp > 0.001 {
+        let ph = t_s * k.pulse_freq_hz.to_f32() * std.f32.TAU
+        r.scale = r.scale * (1.0 + std.f32.sin(ph) * k.pulse_amp.to_f32())
+    }
+    if k.wave_amp_px > 0.01 {
+        let ph = t_s * 2.8 * std.f32.TAU
+        r.dy = r.dy + std.f32.sin(ph) * k.wave_amp_px.to_f32()
+    }
+    r
+}
+
+priv fn blend_mode_code(m: str) -> u32 {
+    if m == "multiply" {
+        1u32
+    } else if m == "screen" {
+        2u32
+    } else if m == "overlay" {
+        3u32
+    } else if m == "add" {
+        4u32
+    } else {
+        0u32
+    }
+}
+
+priv fn chroma_mode_code(m: str) -> u32 {
+    if m == "green" {
+        1u32
+    } else if m == "white" {
+        2u32
+    } else if m == "black" {
+        3u32
+    } else {
+        0u32
+    }
+}
+
+priv fn join_kind_code(j: str) -> u32 {
+    if j == "bevel" {
+        1u32
+    } else if j == "miter" {
+        2u32
+    } else {
+        0u32
+    }
+}
+
+/// Evaluates transform, zoom macro, PiP placement, reactive avatar bounce, grading, and transition state.
+pub fn compute_layer_draw_spec(
+    clip: TimelineClip,
+    out_w: f32,
+    out_h: f32,
+    now_ms: i64,
+    speech_level: f32,
+) -> NativeLayerDraw {
+    let elapsed = now_ms - clip.start_ms
+    let dur = if clip.end_ms > clip.start_ms { clip.end_ms - clip.start_ms } else { 1000 }
+    let prog = std.f32.clamp(elapsed.to_f32() / dur.to_f32(), 0.0, 1.0)
+    let rem = clip.end_ms - now_ms
+
+    let src_ms = clip.source_in_ms + (elapsed.to_f64() * clip.speed_rate).to_i64()
+    if src_ms < 0 { src_ms = 0 }
+
+    let eff_scale = std.f32.max(0.05, clip.scale.to_f32())
+    let off_x = clip.pos_x.to_f32() * (out_w / 1920.0)
+    let off_y = clip.pos_y.to_f32() * (out_h / 1080.0)
+    let dst_x: f32 = 0.0
+    let dst_y: f32 = 0.0
+    let dst_w: f32 = out_w
+    let dst_h: f32 = out_h
+    let eff_opacity = clip.opacity.to_f32()
+
+    // Base crop
+    let cl = clip.crop_l.to_f32()
+    let cr = clip.crop_r.to_f32()
+    let ct = clip.crop_t.to_f32()
+    let cb = clip.crop_b.to_f32()
+
+    // Camera Zoom Macros & PiP / Split-Screen Layouts
+    let zm = clip.zoom_mode
+    if zm == "avatar_punch" || zm == "ken_burns_in" || zm == "ken_burns_out" || zm == "three_beat_boom" {
+        let z_target = std.f32.clamp(clip.zoom_target_scale.to_f32(), 1.05, 4.0)
+        let z_cur: f32 = 1.0
+        if zm == "avatar_punch" {
+            z_cur = z_target
+        } else if zm == "ken_burns_in" {
+            z_cur = std.f32.lerp(1.0, z_target, ease_out_cubic(prog))
+        } else if zm == "ken_burns_out" {
+            z_cur = std.f32.lerp(z_target, 1.0, ease_out_cubic(prog))
+        } else {
+            // 3-Beat Vine Boom impact zoom stepping across clip thirds!
+            if prog < 0.333 {
+                z_cur = 1.35
+            } else if prog < 0.666 {
+                z_cur = 1.75
+            } else {
+                z_cur = z_target
+            }
+        }
+        let fx = std.f32.clamp(clip.zoom_focus_x.to_f32(), 0.0, 1.0)
+        let fy = std.f32.clamp(clip.zoom_focus_y.to_f32(), 0.0, 1.0)
+        let win_w = 1.0 / z_cur
+        let win_h = 1.0 / z_cur
+        let x0 = std.f32.clamp(fx - win_w * 0.5, 0.0, 1.0 - win_w)
+        let y0 = std.f32.clamp(fy - win_h * 0.5, 0.0, 1.0 - win_h)
+        cl = x0
+        cr = 1.0 - (x0 + win_w)
+        ct = y0
+        cb = 1.0 - (y0 + win_h)
+        dst_x = 0.0
+        dst_y = 0.0
+        dst_w = out_w
+        dst_h = out_h
+    } else if zm == "pip_tr" {
+        dst_w = out_w * 0.30
+        dst_h = out_h * 0.30
+        dst_x = out_w - dst_w - out_w * 0.025
+        dst_y = out_h * 0.04
+    } else if zm == "pip_br" {
+        dst_w = out_w * 0.30
+        dst_h = out_h * 0.30
+        dst_x = out_w - dst_w - out_w * 0.025
+        dst_y = out_h - dst_h - out_h * 0.06
+    } else if zm == "pip_tl" {
+        dst_w = out_w * 0.30
+        dst_h = out_h * 0.30
+        dst_x = out_w * 0.025
+        dst_y = out_h * 0.04
+    } else if zm == "pip_bl" {
+        dst_w = out_w * 0.30
+        dst_h = out_h * 0.30
+        dst_x = out_w * 0.025
+        dst_y = out_h - dst_h - out_h * 0.06
+    } else if zm == "avatar_bl" {
+        dst_w = out_w * 0.28
+        dst_h = out_h * 0.56
+        dst_x = out_w * 0.02
+        dst_y = out_h - dst_h
+    } else if zm == "split_left" {
+        dst_x = 0.0
+        dst_y = 0.0
+        dst_w = out_w * 0.5
+        dst_h = out_h
+        cl = 0.25
+        cr = 0.25
+    } else if zm == "split_right" {
+        dst_x = out_w * 0.5
+        dst_y = 0.0
+        dst_w = out_w * 0.5
+        dst_h = out_h
+        cl = 0.25
+        cr = 0.25
+    }
+
+    // Apply center-pivot scale & direct preview drag offset to the layer rect
+    let b_cx = dst_x + dst_w * 0.5
+    let b_cy = dst_y + dst_h * 0.5
+    dst_w = dst_w * eff_scale
+    dst_h = dst_h * eff_scale
+    dst_x = b_cx - dst_w * 0.5 + off_x
+    dst_y = b_cy - dst_h * 0.5 + off_y
+
+    // Reactive virtual overlay bounce driven by audio speech envelope
+    if clip.kind == "avatar" {
+        let bounce = speech_level * clip.reactive_bounce_px.to_f32() * (out_h / 1080.0)
+        let talk_s = 1.0 + speech_level * (clip.reactive_talk_scale.to_f32() - 1.0)
+        dst_y = dst_y - bounce
+        let cx = dst_x + dst_w * 0.5
+        let cy = dst_y + dst_h
+        dst_w = dst_w * talk_s
+        dst_h = dst_h * talk_s
+        dst_x = cx - dst_w * 0.5
+        dst_y = cy - dst_h
+        if clip.reactive_dim_silent && speech_level < 0.12 {
+            eff_opacity = eff_opacity * 0.72
+        }
+    }
+
+    // Per-clip camera shake
+    if clip.camera_shake > 0.1 {
+        let t_s = now_ms.to_f32() / 1000.0
+        let amp = clip.camera_shake.to_f32() * (out_w / 1920.0)
+        dst_x = dst_x + std.f32.sin(t_s * 97.0) * amp
+        dst_y = dst_y + std.f32.cos(t_s * 121.0) * amp
+    }
+
+    // Crossfade, Vegas corner fade envelopes & whip-zoom entry/exit transitions
+    if clip.fade_in_ms > 25 && elapsed < clip.fade_in_ms {
+        eff_opacity = eff_opacity * std.f32.clamp(elapsed.to_f32() / clip.fade_in_ms.to_f32(), 0.0, 1.0)
+    } else if clip.transition_in == "crossfade" && clip.transition_in_ms > 0 && elapsed < clip.transition_in_ms {
+        eff_opacity = eff_opacity * std.f32.clamp(elapsed.to_f32() / clip.transition_in_ms.to_f32(), 0.0, 1.0)
+    }
+    if clip.fade_out_ms > 25 && rem < clip.fade_out_ms {
+        eff_opacity = eff_opacity * std.f32.clamp(rem.to_f32() / clip.fade_out_ms.to_f32(), 0.0, 1.0)
+    } else if clip.transition_out == "crossfade" && clip.transition_out_ms > 0 && rem < clip.transition_out_ms {
+        eff_opacity = eff_opacity * std.f32.clamp(rem.to_f32() / clip.transition_out_ms.to_f32(), 0.0, 1.0)
+    }
+    if clip.transition_in == "whip_zoom" && clip.transition_in_ms > 0 && elapsed < clip.transition_in_ms {
+        let wt = ease_out_cubic(std.f32.clamp(elapsed.to_f32() / clip.transition_in_ms.to_f32(), 0.0, 1.0))
+        let zs = 1.0 + (1.0 - wt) * 0.55
+        let cx = dst_x + dst_w * 0.5
+        let cy = dst_y + dst_h * 0.5
+        dst_w = dst_w * zs
+        dst_h = dst_h * zs
+        dst_x = cx - dst_w * 0.5
+        dst_y = cy - dst_h * 0.5
+    }
+
+    NativeLayerDraw {
+        source_time_ms: src_ms
+        dst_x: dst_x
+        dst_y: dst_y
+        dst_w: dst_w
+        dst_h: dst_h
+        crop_l: cl
+        crop_r: cr
+        crop_t: ct
+        crop_b: cb
+        rotation_deg: clip.rotation_deg.to_f32()
+        opacity: std.f32.clamp(eff_opacity, 0.0, 1.0)
+        corner_radius: clip.corner_radius.to_f32() * (out_h / 1080.0)
+        border_w: clip.border_width.to_f32() * (out_h / 1080.0)
+        border_rgba: parse_hex_rgba(clip.border_color, 1.0)
+        blend_mode: blend_mode_code(clip.blend_mode)
+        chroma_mode: chroma_mode_code(clip.chroma_key_mode)
+        chroma_tol: clip.chroma_tolerance.to_f32()
+        saturation: clip.saturation.to_f32()
+        contrast: clip.contrast.to_f32()
+        brightness: clip.brightness.to_f32()
+        tint_rgb: parse_hex_rgb24(clip.tint_color)
+        tint_strength: clip.tint_strength.to_f32()
+        invert_cursed: if clip.invert_cursed { 1u32 } else { 0u32 }
+        pixelate: clip.pixelate.to_f32()
+    }
+}
+
+priv fn sample_speech_level(peaks: [u8], now_ms: i64, dur_ms: i64) -> f32 {
+    if peaks.len() == 0u64 || dur_ms <= 0 || now_ms < 0 {
+        return 0.0
+    }
+    let idx = ((now_ms * peaks.len().to_i64()) / dur_ms)
+    let clamped = std.num.clamp(idx, 0, peaks.len().to_i64() - 1).to_u64()
+    peaks[clamped].to_f32() / 255.0
+}
+
+priv fn track_is_visible(proj: ProjectData, track_id: str) -> bool {
+    let any_solo = for tr in proj.tracks {
+        if tr.kind != "audio" && tr.solo {
+            break true
+        }
+    } else {
+        false
+    }
+    for tr in proj.tracks {
+        if tr.id == track_id {
+            if any_solo {
+                return tr.visible && tr.solo
+            }
+            return tr.visible && !tr.muted
+        }
+    }
+    true
+}
+
+/// Bounding box of the currently selected physical object on the preview monitor.
+@derive(Copy)
+pub struct GizmoRect {
+    pub cx: f32 = 352.0
+    pub cy: f32 = 198.0
+    pub w: f32 = 200.0
+    pub h: f32 = 60.0
+    pub rotation_deg: f32 = 0.0
+    pub is_sub: bool = true
+}
+
+/// Computes the screen-space direct-manipulation gizmo rect for the selected subtitle or clip at `now_ms`.
+priv fn compute_preview_gizmo(
+    proj: ProjectData,
+    selected_sub_id: Option<str>,
+    selected_clip_id: Option<str>,
+    now_ms: i64,
+    stage_w: f32,
+    stage_h: f32,
+) -> Option<GizmoRect> {
+    let sx = stage_w / 1920.0
+    let sy = stage_h / 1080.0
+    if selected_sub_id is .Some(sid) {
+        for sub in proj.subtitles {
+            if sub.id != sid { continue }
+            if now_ms < sub.start_ms || now_ms > sub.end_ms { break }
+            let st = resolve_subtitle_style(proj, sub)
+            let pos = st.position
+            let font_sz = std.f32.max(12.0, st.font_size.to_f32() * sy)
+            let lines: u64 = 1u64
+            let max_chars: u64 = 0u64
+            let cur_chars: u64 = 0u64
+            let tb: [u8] = sub.text
+            for bi in 0..tb.len() {
+                if tb[bi] == '\n' {
+                    lines += 1u64
+                    if cur_chars > max_chars { max_chars = cur_chars }
+                    cur_chars = 0u64
+                } else if (tb[bi] & 0xC0u8) != 0x80u8 {
+                    cur_chars += 1u64
+                }
+            }
+            if cur_chars > max_chars { max_chars = cur_chars }
+            let est_w = std.f32.clamp(max_chars.to_f32() * font_sz * 0.56 * (st.scale_x.to_f32() / 100.0) + 28.0, 96.0, stage_w * 0.94)
+            let est_h = std.f32.clamp(lines.to_f32() * font_sz * st.line_height.to_f32() * 1.15 + 16.0, 28.0, stage_h * 0.85)
+            let cx = stage_w * 0.5
+            if pos.vertical == "custom" && pos.custom_x is .Some(px) {
+                cx = px.to_f32() * sx
+            } else if pos.alignment == "left" {
+                cx = pos.margin_left.to_f32() * sx + est_w * 0.5
+            } else if pos.alignment == "right" {
+                cx = stage_w - pos.margin_right.to_f32() * sx - est_w * 0.5
+            } else if pos.avoid_avatar_zone && pos.vertical == "bottom" {
+                cx = stage_w * 0.44
+            }
+            let base_y = stage_h - pos.margin_vertical.to_f32() * sy
+            if pos.vertical == "custom" && pos.custom_y is .Some(py) {
+                base_y = py.to_f32() * sy
+            } else if pos.vertical == "top" {
+                base_y = pos.margin_vertical.to_f32() * sy + est_h
+            } else if pos.vertical == "middle" {
+                base_y = stage_h * 0.5 + est_h * 0.42
+            }
+            return .Some(GizmoRect {
+                cx: std.f32.clamp(cx, 32.0, stage_w - 32.0)
+                cy: std.f32.clamp(base_y - est_h * 0.48, 24.0, stage_h - 24.0)
+                w: est_w
+                h: est_h
+                rotation_deg: st.rotation_deg.to_f32()
+                is_sub: true
+            })
+        }
+    }
+    if selected_clip_id is .Some(cid) {
+        for cl in proj.clips {
+            if cl.id != cid { continue }
+            if cl.kind == "fx" || cl.kind == "audio" { return .None }
+            if now_ms < cl.start_ms || now_ms > cl.end_ms { return .None }
+            let d = compute_layer_draw_spec(cl, stage_w, stage_h, now_ms, 0.0)
+            return .Some(GizmoRect {
+                cx: d.dst_x + d.dst_w * 0.5
+                cy: d.dst_y + d.dst_h * 0.5
+                w: std.f32.max(40.0, d.dst_w)
+                h: std.f32.max(30.0, d.dst_h)
+                rotation_deg: d.rotation_deg
+                is_sub: false
+            })
+        }
+    }
+    .None
+}
+
+priv fn track_kind_of(proj: ProjectData, track_id: str) -> str {
+    for tr in proj.tracks {
+        if tr.id == track_id {
+            return tr.kind.clone()
+        }
+    }
+    "video"
+}
+
+priv fn find_asset_path_and_kind(proj: ProjectData, asset_id: Option<str>) -> Option<(str, bool)> {
+    if asset_id is .Some(aid) {
+        for a in proj.assets {
+            if a.id == aid {
+                return .Some((a.path.clone(), a.kind == "image"))
+            }
+        }
+    }
+    .None
+}
+
+/// Evaluates the ENTIRE scene graph at `now_ms` into `out_rgba` using the single unified
+/// Direct2D/DirectWrite/WIC/FFmpeg pipeline (100% WYSIWYG parity between preview & export).
+priv fn composite_frame_rgba(
+    proj: ProjectData,
+    now_ms: i64,
+    out_w: u32,
+    out_h: u32,
+    subs_only: bool,
+    transparent: bool,
+    subs_bg_hex: str,
+    waveform_peaks: [u8],
+    mut out_rgba: [u8],
+) -> bool needs { ClippaNative } {
+    let bg_rgba = if subs_only {
+        if transparent { 0x00000000u32 } else { parse_hex_rgba(subs_bg_hex, 1.0) }
+    } else {
+        0x080A12FFu32
+    }
+
+    if ClippaNative.begin_frame(out_w, out_h, bg_rgba) == 0u32 {
+        return false
+    }
+
+    let wf = out_w.to_f32()
+    let hf = out_h.to_f32()
+    let speech = sample_speech_level(waveform_peaks, now_ms, proj.duration_ms)
+
+    // Aggregate active adjustment FX layers (sat/contrast/tint/invert/vignette/static/dip-black)
+    let fx_sat: f32 = 1.0
+    let fx_con: f32 = 1.0
+    let fx_bri: f32 = 0.0
+    let fx_tint_rgb: u32 = 0xFF1A1Au32
+    let fx_tint_str: f32 = 0.0
+    let fx_invert: u32 = 0u32
+    let fx_vig_mode: u32 = 0u32
+    let fx_vig_str: f32 = 0.0
+    let fx_fade_black: f32 = 0.0
+    let fx_fade_white: f32 = 0.0
+    let fx_static: f32 = 0.0
+
+    if !subs_only {
+        for cl in proj.clips {
+            if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
+            if !track_is_visible(proj, cl.track_id) { continue }
+            if track_kind_of(proj, cl.track_id) != "fx" { continue }
+
+            fx_sat = fx_sat * cl.saturation.to_f32()
+            fx_con = fx_con * cl.contrast.to_f32()
+            fx_bri = fx_bri + cl.brightness.to_f32()
+            if cl.tint_strength > 0.01 {
+                fx_tint_rgb = parse_hex_rgb24(cl.tint_color)
+                fx_tint_str = std.f32.max(fx_tint_str, cl.tint_strength.to_f32())
+            }
+            if cl.invert_cursed { fx_invert = 1u32 }
+            if cl.vignette_mode == "torn" {
+                fx_vig_mode = 2u32
+                fx_vig_str = std.f32.max(fx_vig_str, cl.vignette_strength.to_f32())
+            } else if cl.vignette_mode == "soft" {
+                if fx_vig_mode == 0u32 { fx_vig_mode = 1u32 }
+                fx_vig_str = std.f32.max(fx_vig_str, cl.vignette_strength.to_f32())
+            }
+            let elapsed = now_ms - cl.start_ms
+            let dur = if cl.end_ms > cl.start_ms { cl.end_ms - cl.start_ms } else { 500 }
+            if cl.transition_in == "tv_static" {
+                fx_static = std.f32.max(fx_static, 0.85)
+            }
+            if cl.transition_in == "dip_black" && cl.transition_in_ms > 0 && elapsed < cl.transition_in_ms {
+                fx_fade_black = std.f32.max(fx_fade_black, elapsed.to_f32() / cl.transition_in_ms.to_f32())
+            }
+            let rem = cl.end_ms - now_ms
+            if cl.transition_out == "dip_black" && cl.transition_out_ms > 0 && rem < cl.transition_out_ms {
+                fx_fade_black = std.f32.max(fx_fade_black, rem.to_f32() / cl.transition_out_ms.to_f32())
+            }
+            if cl.transition_in == "dip_white" && dur > 0 {
+                let half = dur.to_f32() * 0.5
+                let dist = (elapsed.to_f32() - half).abs()
+                fx_fade_white = std.f32.max(fx_fade_white, std.f32.clamp(1.0 - dist / half, 0.0, 1.0))
+            }
+        }
+
+        // Pass 1: Video base tracks
+        let drew_any_video = false
+        for cl in proj.clips {
+            if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
+            if !track_is_visible(proj, cl.track_id) { continue }
+            if track_kind_of(proj, cl.track_id) != "video" { continue }
+            if find_asset_path_and_kind(proj, cl.asset_id) is .Some((path, is_img)) {
+                let spec = compute_layer_draw_spec(cl, wf, hf, now_ms, speech)
+                // Combine active FX adjustment layer grading
+                spec.saturation = spec.saturation * fx_sat
+                spec.contrast = spec.contrast * fx_con
+                spec.brightness = spec.brightness + fx_bri
+                if fx_tint_str > spec.tint_strength {
+                    spec.tint_rgb = fx_tint_rgb
+                    spec.tint_strength = fx_tint_str
+                }
+                if fx_invert != 0u32 { spec.invert_cursed = 1u32 }
+
+                let pb = std.bytes.of_str(path)
+                let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), if is_img { 1u32 } else { 0u32 }, spec)
+                drew_any_video = true
+            }
+        }
+
+        // Fallback to legacy `proj.video_path` if no V1 clip exists yet
+        if !drew_any_video {
+            if proj.video_path is .Some(vp) && !vp.is_empty() {
+                let spec = NativeLayerDraw {
+                    source_time_ms: now_ms
+                    dst_w: wf
+                    dst_h: hf
+                    saturation: fx_sat
+                    contrast: fx_con
+                    brightness: fx_bri
+                    tint_rgb: fx_tint_rgb
+                    tint_strength: fx_tint_str
+                    invert_cursed: fx_invert
+                }
+                let pb = std.bytes.of_str(vp)
+                let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), 0u32, spec)
+            }
+        }
+
+        // Pass 2: Overlay / PiP / Meme / Reactive Collab Avatar tracks
+        for cl in proj.clips {
+            if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
+            if !track_is_visible(proj, cl.track_id) { continue }
+            if track_kind_of(proj, cl.track_id) != "overlay" { continue }
+            if find_asset_path_and_kind(proj, cl.asset_id) is .Some((path, is_img)) {
+                let spec = compute_layer_draw_spec(cl, wf, hf, now_ms, speech)
+                let pb = std.bytes.of_str(path)
+                let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), if is_img { 1u32 } else { 0u32 }, spec)
+            }
+        }
+
+        // Pass 3: Post-FX (vignette / torn frame / dip-to-black / TV static)
+        let _ = ClippaNative.apply_post_fx(
+            fx_vig_mode, fx_vig_str,
+            fx_fade_black, fx_fade_white,
+            fx_static,
+            (now_ms / 33).to_u32() ^ 0x5A5Au32,
+        )
+    }
+
+    // Pass 4: Kinetic Multi-Stroke Subtitles (with automatic vertical collision stacking & avatar safe-zone)
+    let sx_ref = wf / 1920.0
+    let sy_ref = hf / 1080.0
+    let bottom_stack_idx: f32 = 0.0
+    let top_stack_idx: f32 = 0.0
+
+    for sub in proj.subtitles {
+        if now_ms < sub.start_ms || now_ms > sub.end_ms { continue }
+        if sub.text.trim().is_empty() { continue }
+        if sub.track_id is .Some(tid) && !track_is_visible(proj, tid) { continue }
+
+        let st = resolve_subtitle_style(proj, sub)
+        let display_text = if st.uppercase { ascii_upper_str(sub.text) } else { sub.text.clone() }
+        let anim = compute_sub_anim_state(st, sub, now_ms, utf8_char_count(display_text))
+
+        let pos = st.position
+        let align_h: u32 = if pos.alignment == "left" {
+            0u32
+        } else if pos.alignment == "right" {
+            2u32
+        } else {
+            1u32
+        }
+
+        let font_sz = st.font_size.to_f32() * sy_ref * anim.scale
+        let line_step = font_sz * st.line_height.to_f32() * 1.18
+        let max_w = (1920.0 - pos.margin_left.to_f32() - pos.margin_right.to_f32()) * sx_ref
+        let base_x: f32 = wf * 0.5
+
+        if pos.vertical == "custom" && pos.custom_x is .Some(cx) {
+            base_x = cx.to_f32() * sx_ref
+        } else if align_h == 0u32 {
+            base_x = pos.margin_left.to_f32() * sx_ref
+        } else if align_h == 2u32 {
+            base_x = wf - pos.margin_right.to_f32() * sx_ref
+        } else if pos.avoid_avatar_zone && pos.vertical == "bottom" {
+            // Subtle shift left + width clamp so dialogue clears bottom-right Live2D corner
+            base_x = wf * 0.44
+            max_w = wf * 0.72
+        }
+
+        let base_y: f32 = hf - pos.margin_vertical.to_f32() * sy_ref
+        if pos.vertical == "custom" && pos.custom_y is .Some(cy) {
+            base_y = cy.to_f32() * sy_ref
+        } else if pos.vertical == "top" {
+            base_y = pos.margin_vertical.to_f32() * sy_ref + font_sz * 1.25 + top_stack_idx * line_step
+            top_stack_idx = top_stack_idx + 1.0
+        } else if pos.vertical == "middle" {
+            base_y = hf * 0.5 + font_sz * 0.5
+        } else {
+            base_y = hf - pos.margin_vertical.to_f32() * sy_ref - bottom_stack_idx * line_step
+            bottom_stack_idx = bottom_stack_idx + 1.0
+        }
+
+        let draw_spec = NativeSubDraw {
+            font_size: std.f32.max(8.0, font_sz)
+            pos_x: base_x + anim.dx * sx_ref
+            pos_y: base_y + anim.dy * sy_ref
+            max_width: std.f32.max(120.0, max_w)
+            scale_x: st.scale_x.to_f32()
+            scale_y: st.scale_y.to_f32()
+            rotation_deg: st.rotation_deg.to_f32() + anim.rot_deg
+            letter_spacing: st.letter_spacing.to_f32() * sx_ref
+            line_height_mult: st.line_height.to_f32()
+            opacity: std.f32.clamp(st.opacity.to_f32() * anim.opacity, 0.0, 1.0)
+            bold: if st.bold { 1u32 } else { 0u32 }
+            italic: if st.italic { 1u32 } else { 0u32 }
+            underline: if st.underline { 1u32 } else { 0u32 }
+            align_h: align_h
+            fill_rgba: parse_hex_rgba(st.color, 1.0)
+            secondary_rgba: parse_hex_rgba(st.secondary_color, 1.0)
+            use_gradient: if st.use_gradient { 1u32 } else { 0u32 }
+            reveal_chars: anim.reveal_chars
+            karaoke_progress: anim.karaoke_progress
+            bg_enabled: if st.background_box.enabled { 1u32 } else { 0u32 }
+            bg_rgba: parse_hex_rgba(st.background_box.color, st.background_box.opacity)
+            bg_border_rgba: parse_hex_rgba(st.background_box.border_color, 1.0)
+            bg_pad_h: st.background_box.padding_h.to_f32() * sx_ref
+            bg_pad_v: st.background_box.padding_v.to_f32() * sy_ref
+            bg_radius: st.background_box.border_radius.to_f32() * sy_ref
+            bg_border_w: st.background_box.border_width.to_f32() * sy_ref
+            gaussian_blur: st.effects.gaussian_blur.to_f32() * sy_ref + anim.blur * sy_ref
+            outer_glow: st.effects.outer_glow.to_f32() * sy_ref
+            outer_glow_rgba: parse_hex_rgba(st.effects.outer_glow_color, 1.0)
+            neon_glow: st.effects.neon_glow.to_f32() * sy_ref
+            neon_glow_rgba: parse_hex_rgba(st.effects.neon_glow_color, 1.0)
+            chromatic_aberration: st.effects.chromatic_aberration.to_f32() * sx_ref
+            directional_blur: st.effects.directional_blur.to_f32() * sx_ref
+            directional_blur_angle: st.effects.directional_blur_angle.to_f32()
+        }
+
+        let n_strokes: Vec<NativeStroke> = []
+        for sk in st.strokes {
+            n_strokes.push(NativeStroke {
+                width: sk.width.to_f32() * sy_ref
+                rgba: parse_hex_rgba(sk.color, sk.opacity)
+                join_kind: join_kind_code(sk.join)
+            })
+        }
+        let n_shadows: Vec<NativeShadow> = []
+        for sh in st.shadows {
+            n_shadows.push(NativeShadow {
+                offset_x: sh.offset_x.to_f32() * sx_ref
+                offset_y: sh.offset_y.to_f32() * sy_ref
+                blur: sh.blur.to_f32() * sy_ref
+                rgba: parse_hex_rgba(sh.color, sh.opacity)
+            })
+        }
+
+        let fb = std.bytes.of_str(st.font_family)
+        let tb = std.bytes.of_str(display_text)
+        let _ = ClippaNative.draw_subtitle(
+            fb.view_of(), fb.len(),
+            tb.view_of(), tb.len(),
+            draw_spec,
+            n_strokes.view_of(), n_strokes.len(),
+            n_shadows.view_of(), n_shadows.len(),
+        )
+    }
+
+    ClippaNative.end_frame(mut out_rgba, out_rgba.len()) != 0u32
+}

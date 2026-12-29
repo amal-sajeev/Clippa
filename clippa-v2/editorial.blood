@@ -1,0 +1,958 @@
+namespace clippa
+
+/// Generates a unique monotonic string ID (`prefix_N`).
+pub fn next_uid(prefix: str, mut counter: u64) -> str {
+    counter += 1u64
+    "${prefix}_${counter}"
+}
+
+priv fn sort_subtitles(mut proj: ProjectData) {
+    proj.subtitles.sort_by { a, b =>
+        if a.start_ms < b.start_ms {
+            Ordering.Less
+        } else if a.start_ms > b.start_ms {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+}
+
+priv fn sort_clips(mut proj: ProjectData) {
+    proj.clips.sort_by { a, b =>
+        if a.start_ms < b.start_ms {
+            Ordering.Less
+        } else if a.start_ms > b.start_ms {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+}
+
+priv fn find_sub_index(proj: ProjectData, sub_id: str) -> Option<u64> {
+    for i in 0..proj.subtitles.len() {
+        if proj.subtitles[i].id == sub_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_clip_index(proj: ProjectData, clip_id: str) -> Option<u64> {
+    for i in 0..proj.clips.len() {
+        if proj.clips[i].id == clip_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_asset_index(proj: ProjectData, asset_id: str) -> Option<u64> {
+    for i in 0..proj.assets.len() {
+        if proj.assets[i].id == asset_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn first_track_of_kind(proj: ProjectData, kind: str) -> Option<str> {
+    for tr in proj.tracks {
+        if tr.kind == kind {
+            return .Some(tr.id.clone())
+        }
+    }
+    .None
+}
+
+// -----------------------------------------------------------------------------
+// Subtitle Editing Operations (v1 Parity + Speech-Snap + Scream Mode)
+// -----------------------------------------------------------------------------
+
+pub fn add_subtitle_at(
+    mut proj: ProjectData,
+    mut seq: u64,
+    track_id: str,
+    at_ms: i64,
+    dur_ms: i64,
+    speaker_id: Option<str>,
+) -> str {
+    let id = next_uid("sub", mut seq)
+    let safe_start = if at_ms < 0 { 0 } else { at_ms }
+    let safe_dur = if dur_ms < 100 { 2000 } else { dur_ms }
+    let end_ms = safe_start + safe_dur
+    if end_ms > proj.duration_ms {
+        proj.duration_ms = end_ms
+    }
+    proj.subtitles.push(SubtitleEntry {
+        id: id.clone()
+        start_ms: safe_start
+        end_ms: end_ms
+        text: ""
+        speaker_id: speaker_id.clone()
+        track_id: .Some(track_id.clone())
+    })
+    sort_subtitles(mut proj)
+    move id
+}
+
+/// `Ctrl+Enter`: Commits current subtitle and chains the next block immediately after it.
+pub fn chain_next_subtitle(mut proj: ProjectData, mut seq: u64, sub_id: str) -> Option<str> {
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return .None }
+    let src = proj.subtitles[idx].clone()
+    let dur = if src.end_ms > src.start_ms { src.end_ms - src.start_ms } else { 2000 }
+    let new_id = next_uid("sub", mut seq)
+    let new_end = src.end_ms + dur
+    if new_end > proj.duration_ms {
+        proj.duration_ms = new_end
+    }
+    proj.subtitles.push(SubtitleEntry {
+        id: new_id.clone()
+        start_ms: src.end_ms
+        end_ms: new_end
+        text: ""
+        speaker_id: src.speaker_id
+        track_id: src.track_id
+    })
+    sort_subtitles(mut proj)
+    .Some(move new_id)
+}
+
+/// `Ctrl+D`: Duplicates a subtitle immediately after its `end_ms`.
+pub fn duplicate_subtitle(mut proj: ProjectData, mut seq: u64, sub_id: str) -> Option<str> {
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return .None }
+    let src = proj.subtitles[idx].clone()
+    let dur = if src.end_ms > src.start_ms { src.end_ms - src.start_ms } else { 2000 }
+    let new_id = next_uid("sub", mut seq)
+    let new_end = src.end_ms + dur
+    if new_end > proj.duration_ms {
+        proj.duration_ms = new_end
+    }
+    proj.subtitles.push(SubtitleEntry {
+        id: new_id.clone()
+        start_ms: src.end_ms
+        end_ms: new_end
+        text: src.text
+        jp_ref_text: src.jp_ref_text
+        speaker_id: src.speaker_id
+        track_id: src.track_id
+        style_override: src.style_override
+        scream_active: src.scream_active
+    })
+    sort_subtitles(mut proj)
+    .Some(move new_id)
+}
+
+/// `Ctrl+B`: Splits a subtitle at playhead (if inside bounds) or midpoint; splits multiline text too.
+pub fn split_subtitle_at(mut proj: ProjectData, mut seq: u64, sub_id: str, playhead_ms: i64) -> Option<str> {
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return .None }
+    let src = proj.subtitles[idx].clone()
+    let split_at = if playhead_ms > src.start_ms + 80 && playhead_ms < src.end_ms - 80 {
+        playhead_ms
+    } else {
+        (src.start_ms + src.end_ms) / 2
+    }
+    if split_at <= src.start_ms || split_at >= src.end_ms {
+        return .None
+    }
+
+    let first_text = src.text.clone()
+    let second_text = src.text.clone()
+    let lines = src.text.lines()
+    if lines.len() >= 2u64 {
+        let half = lines.len() / 2u64
+        let a_txt = ""
+        let b_txt = ""
+        for i in 0..lines.len() {
+            if i < half {
+                if !a_txt.is_empty() { a_txt.push("\n") }
+                a_txt.push(lines[i])
+            } else {
+                if !b_txt.is_empty() { b_txt.push("\n") }
+                b_txt.push(lines[i])
+            }
+        }
+        first_text = move a_txt
+        second_text = move b_txt
+    }
+
+    proj.subtitles[idx].end_ms = split_at
+    proj.subtitles[idx].text = move first_text
+
+    let new_id = next_uid("sub", mut seq)
+    proj.subtitles.push(SubtitleEntry {
+        id: new_id.clone()
+        start_ms: split_at
+        end_ms: src.end_ms
+        text: move second_text
+        jp_ref_text: src.jp_ref_text
+        speaker_id: src.speaker_id
+        track_id: src.track_id
+        style_override: src.style_override
+        scream_active: src.scream_active
+    })
+    sort_subtitles(mut proj)
+    .Some(move new_id)
+}
+
+/// `Ctrl+M`: Merges a subtitle with the next subtitle on the same track.
+pub fn merge_next_subtitle(mut proj: ProjectData, sub_id: str) -> bool {
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return false }
+    let a = proj.subtitles[idx].clone()
+    let next_idx: Option<u64> = .None
+    for i in (idx + 1u64)..proj.subtitles.len() {
+        if proj.subtitles[i].track_id == a.track_id {
+            next_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(bi) = next_idx else { return false }
+    let b = proj.subtitles[bi].clone()
+    let merged_text = a.text.clone()
+    if !b.text.is_empty() {
+        if !merged_text.is_empty() { merged_text.push("\n") }
+        merged_text.push(b.text)
+    }
+    proj.subtitles[idx].end_ms = std.num.max(a.end_ms, b.end_ms)
+    proj.subtitles[idx].text = move merged_text
+    let filtered: Vec<SubtitleEntry> = []
+    for i in 0..proj.subtitles.len() {
+        if i != bi {
+            filtered.push(proj.subtitles[i].clone())
+        }
+    }
+    proj.subtitles = move filtered
+    true
+}
+
+pub fn delete_subtitle_by_id(mut proj: ProjectData, sub_id: str) -> bool {
+    let before = proj.subtitles.len()
+    let keep: Vec<SubtitleEntry> = []
+    for s in proj.subtitles {
+        if s.id != sub_id {
+            keep.push(s.clone())
+        }
+    }
+    proj.subtitles = move keep
+    proj.subtitles.len() < before
+}
+
+/// Returns IDs of all subtitles that overlap another subtitle on the same track.
+pub fn detect_overlapping_sub_ids(proj: ProjectData) -> Vec<str> {
+    let flagged: Set<str> = Set.new()
+    for i in 0..proj.subtitles.len() {
+        let a = proj.subtitles[i]
+        for j in (i + 1u64)..proj.subtitles.len() {
+            let b = proj.subtitles[j]
+            if a.track_id != b.track_id {
+                continue
+            }
+            if a.start_ms < b.end_ms && b.start_ms < a.end_ms {
+                let _ = flagged.insert(a.id.clone())
+                let _ = flagged.insert(b.id.clone())
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for id in flagged.items_view() {
+        out.push(id.clone())
+    }
+    move out
+}
+
+/// `Ctrl+W`: Snaps subtitle start/end boundaries to speech onset/offset in `peaks` within +/- 600ms.
+pub fn snap_subtitle_to_speech(mut proj: ProjectData, sub_id: str, peaks: [u8]) -> bool {
+    if peaks.len() == 0u64 || proj.duration_ms <= 0 {
+        return false
+    }
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return false }
+    let s_ms = proj.subtitles[idx].start_ms
+    let e_ms = proj.subtitles[idx].end_ms
+    let dur = proj.duration_ms
+    let n = peaks.len().to_i64()
+    let thresh: u8 = 28u8
+
+    let win_ms: i64 = 600
+    let s_lo = std.num.clamp(((s_ms - win_ms) * n) / dur, 0, n - 1)
+    let s_hi = std.num.clamp(((s_ms + win_ms) * n) / dur, 0, n - 1)
+    let best_start = s_ms
+    for b in s_lo..=s_hi {
+        if peaks[b.to_u64()] >= thresh {
+            best_start = (b * dur) / n
+            break
+        }
+    }
+
+    let e_lo = std.num.clamp(((e_ms - win_ms) * n) / dur, 0, n - 1)
+    let e_hi = std.num.clamp(((e_ms + win_ms) * n) / dur, 0, n - 1)
+    let best_end = e_ms
+    let b_cur = e_hi
+    while b_cur >= e_lo {
+        if peaks[b_cur.to_u64()] >= thresh {
+            best_end = ((b_cur + 1) * dur) / n
+            break
+        }
+        if b_cur == 0 { break }
+        b_cur -= 1
+    }
+
+    if best_end <= best_start + 150 {
+        return false
+    }
+    proj.subtitles[idx].start_ms = best_start
+    proj.subtitles[idx].end_ms = best_end
+    sort_subtitles(mut proj)
+    true
+}
+
+// -----------------------------------------------------------------------------
+// Speaker, Track & Bulk Style Operations
+// -----------------------------------------------------------------------------
+
+pub fn assign_speaker(mut proj: ProjectData, sub_id: str, speaker_id: Option<str>) -> bool {
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return false }
+    proj.subtitles[idx].speaker_id = speaker_id.clone()
+    true
+}
+
+pub fn toggle_sub_scream(mut proj: ProjectData, sub_id: str) -> bool {
+    let .Some(idx) = find_sub_index(proj, sub_id) else { return false }
+    let next_val = !proj.subtitles[idx].scream_active
+    proj.subtitles[idx].scream_active = next_val
+    next_val
+}
+
+pub fn apply_style_all(mut proj: ProjectData, style: SubtitleStyle) {
+    proj.default_style = style.clone()
+    for i in 0..proj.speakers.len() {
+        proj.speakers[i].style = style.clone()
+    }
+    for i in 0..proj.tracks.len() {
+        if proj.tracks[i].kind == "subtitle" {
+            proj.tracks[i].style = style.clone()
+        }
+    }
+    for i in 0..proj.subtitles.len() {
+        proj.subtitles[i].speaker_id = .None
+        proj.subtitles[i].style_override = .None
+    }
+}
+
+pub fn apply_style_to_speaker(mut proj: ProjectData, speaker_id: str, move style: SubtitleStyle) -> bool {
+    for i in 0..proj.speakers.len() {
+        if proj.speakers[i].id == speaker_id {
+            proj.speakers[i].style = move style
+            return true
+        }
+    }
+    false
+}
+
+pub fn apply_style_to_track(mut proj: ProjectData, track_id: str, move style: SubtitleStyle) -> bool {
+    for i in 0..proj.tracks.len() {
+        if proj.tracks[i].id == track_id {
+            proj.tracks[i].style = move style
+            return true
+        }
+    }
+    false
+}
+
+// -----------------------------------------------------------------------------
+// Multi-POV Media Bin & Nekomikuri One-Click VTuber Macros
+// -----------------------------------------------------------------------------
+
+priv fn file_basename(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let parts = norm.split("/")
+    if parts.len() > 0u64 {
+        parts[parts.len() - 1u64].clone()
+    } else {
+        path.clone()
+    }
+}
+
+pub fn register_media_asset(
+    mut proj: ProjectData,
+    mut seq: u64,
+    path: str,
+    kind: str,
+    dur_ms: i64,
+    w: u32,
+    h: u32,
+    fps: f64,
+) -> str {
+    let aid = next_uid("ast", mut seq)
+    let safe_dur = if dur_ms > 0 { dur_ms } else { 5000 }
+    let label = file_basename(path)
+    proj.assets.push(MediaAsset {
+        id: aid.clone()
+        name: label.clone()
+        kind: kind.clone()
+        path: path.clone()
+        duration_ms: safe_dur
+        width: if w > 0u32 { w } else { 1920u32 }
+        height: if h > 0u32 { h } else { 1080u32 }
+        fps: if fps > 0.1 { fps } else { 30.0 }
+    })
+
+    if kind == "video" {
+        let v1_id = first_track_of_kind(proj, "video") ?? "trk_v1"
+        let has_v1 = for cl in proj.clips {
+            if cl.track_id == v1_id {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_v1 {
+            proj.video_path = .Some(path.clone())
+            proj.duration_ms = safe_dur
+            let cid = next_uid("clp", mut seq)
+            proj.clips.push(TimelineClip {
+                id: move cid
+                track_id: move v1_id
+                kind: "video"
+                label: move label
+                asset_id: .Some(aid.clone())
+                start_ms: 0
+                end_ms: safe_dur
+            })
+        }
+    }
+    move aid
+}
+
+pub fn split_timeline_clip(mut proj: ProjectData, mut seq: u64, clip_id: str, at_ms: i64) -> Option<str> {
+    let .Some(idx) = find_clip_index(proj, clip_id) else { return .None }
+    let src = proj.clips[idx].clone()
+    if at_ms <= src.start_ms + 80 || at_ms >= src.end_ms - 80 {
+        return .None
+    }
+    let delta_src = ((at_ms - src.start_ms).to_f64() * src.speed_rate).to_i64()
+    proj.clips[idx].end_ms = at_ms
+
+    let new_id = next_uid("clp", mut seq)
+    let right = src.clone()
+    right.id = new_id.clone()
+    right.start_ms = at_ms
+    right.source_in_ms = src.source_in_ms + delta_src
+    proj.clips.push(move right)
+    sort_clips(mut proj)
+    .Some(move new_id)
+}
+
+pub fn delete_timeline_clip(mut proj: ProjectData, clip_id: str) -> bool {
+    let before = proj.clips.len()
+    let keep: Vec<TimelineClip> = []
+    for cl in proj.clips {
+        if cl.id != clip_id {
+            keep.push(cl.clone())
+        }
+    }
+    proj.clips = move keep
+    proj.clips.len() < before
+}
+
+/// Switches active `V1` camera POV at `playhead_ms` using synced `asset.sync_offset_ms`.
+pub fn switch_multicam_pov(mut proj: ProjectData, mut seq: u64, asset_id: str, playhead_ms: i64) -> Option<str> {
+    let .Some(a_idx) = find_asset_index(proj, asset_id) else { return .None }
+    let asset = proj.assets[a_idx].clone()
+    let v1_id = first_track_of_kind(proj, "video") ?? "trk_v1"
+
+    let active_idx: Option<u64> = .None
+    for i in 0..proj.clips.len() {
+        let cl = proj.clips[i]
+        if cl.track_id == v1_id && playhead_ms >= cl.start_ms && playhead_ms < cl.end_ms {
+            active_idx = .Some(i)
+            break
+        }
+    }
+
+    if active_idx is .Some(ci) {
+        let target_id = proj.clips[ci].id.clone()
+        let split_opt = split_timeline_clip(mut proj, mut seq, target_id, playhead_ms)
+        let mod_id = if split_opt is .Some(rid) { move rid } else { proj.clips[ci].id.clone() }
+        if find_clip_index(proj, mod_id) is .Some(mi) {
+            proj.clips[mi].asset_id = .Some(asset.id.clone())
+            proj.clips[mi].label = "POV: ${asset.name}"
+            let synced_in = playhead_ms + asset.sync_offset_ms
+            proj.clips[mi].source_in_ms = if synced_in < 0 { 0 } else { synced_in }
+            return .Some(move mod_id)
+        }
+    }
+
+    let cid = next_uid("clp", mut seq)
+    let end_ms = std.num.min(playhead_ms + 5000, std.num.max(playhead_ms + 1000, proj.duration_ms))
+    let synced_in = playhead_ms + asset.sync_offset_ms
+    proj.clips.push(TimelineClip {
+        id: cid.clone()
+        track_id: move v1_id
+        kind: "video"
+        label: "POV: ${asset.name}"
+        asset_id: .Some(asset.id)
+        start_ms: playhead_ms
+        end_ms: end_ms
+        source_in_ms: if synced_in < 0 { 0 } else { synced_in }
+    })
+    sort_clips(mut proj)
+    .Some(move cid)
+}
+
+priv fn apply_v1_zoom_macro(
+    mut proj: ProjectData,
+    mut seq: u64,
+    playhead_ms: i64,
+    dur_ms: i64,
+    mode: str,
+    label_prefix: str,
+    target_scale: f64,
+) -> Option<str> {
+    let v1_id = first_track_of_kind(proj, "video") ?? "trk_v1"
+    let safe_dur = if dur_ms < 250 { 1500 } else { dur_ms }
+    let end_ms = playhead_ms + safe_dur
+
+    // Find overlapping V1 clip to split cleanly around [playhead_ms, end_ms]
+    let host_idx: Option<u64> = .None
+    for i in 0..proj.clips.len() {
+        let cl = proj.clips[i]
+        if cl.track_id == v1_id && playhead_ms >= cl.start_ms && playhead_ms < cl.end_ms {
+            host_idx = .Some(i)
+            break
+        }
+    }
+
+    let focus_x = 0.85
+    let focus_y = 0.62
+
+    if host_idx is .Some(hi) {
+        let host_id = proj.clips[hi].id.clone()
+        if proj.clips[hi].asset_id is .Some(aid) {
+            if find_asset_index(proj, aid) is .Some(ai) {
+                let a = proj.assets[ai]
+                focus_x = a.avatar_rect_x + a.avatar_rect_w * 0.5
+                focus_y = a.avatar_rect_y + a.avatar_rect_h * 0.42
+            }
+        }
+        let target_id = if split_timeline_clip(mut proj, mut seq, host_id, playhead_ms) is .Some(rid) {
+            move rid
+        } else {
+            proj.clips[hi].id.clone()
+        }
+        let _ = split_timeline_clip(mut proj, mut seq, target_id, end_ms)
+        if find_clip_index(proj, target_id) is .Some(ti) {
+            proj.clips[ti].zoom_mode = mode.clone()
+            proj.clips[ti].zoom_target_scale = target_scale
+            proj.clips[ti].zoom_focus_x = focus_x
+            proj.clips[ti].zoom_focus_y = focus_y
+            proj.clips[ti].label = label_prefix.clone()
+            return .Some(move target_id)
+        }
+    }
+
+    // No V1 clip yet: create a standalone zoom clip descriptor on V1
+    let cid = next_uid("clp", mut seq)
+    let fallback_asset: Option<str> = if proj.assets.len() > 0u64 { .Some(proj.assets[0].id.clone()) } else { .None }
+    proj.clips.push(TimelineClip {
+        id: cid.clone()
+        track_id: move v1_id
+        kind: "video"
+        label: label_prefix.clone()
+        asset_id: fallback_asset
+        start_ms: playhead_ms
+        end_ms: end_ms
+        zoom_mode: mode.clone()
+        zoom_target_scale: target_scale
+        zoom_focus_x: focus_x
+        zoom_focus_y: focus_y
+    })
+    sort_clips(mut proj)
+    .Some(move cid)
+}
+
+/// `Z` hotkey: Instant jump-cut reaction zoom / Pan & Crop snap zoom.
+pub fn macro_punch_in_avatar(mut proj: ProjectData, mut seq: u64, playhead_ms: i64, dur_ms: i64) -> Option<str> {
+    apply_v1_zoom_macro(mut proj, mut seq, playhead_ms, dur_ms, "avatar_punch", "Snap Zoom 2.25x", 2.25)
+}
+
+/// Smooth Pan & Crop push-in zoom toward the active subject.
+pub fn macro_ken_burns(mut proj: ProjectData, mut seq: u64, playhead_ms: i64, dur_ms: i64) -> Option<str> {
+    apply_v1_zoom_macro(mut proj, mut seq, playhead_ms, dur_ms, "ken_burns_in", "Smooth Push-In", 1.85)
+}
+
+/// 3-step impact zoom (`1.35x -> 1.75x -> 2.30x`).
+pub fn macro_three_beat_zoom(mut proj: ProjectData, mut seq: u64, playhead_ms: i64, dur_ms: i64) -> Option<str> {
+    apply_v1_zoom_macro(mut proj, mut seq, playhead_ms, dur_ms, "three_beat_boom", "Step Zoom 3x", 2.30)
+}
+
+/// Adds a rounded, white-bordered PiP overlay clip on `V2` in `"pip_tr" | "pip_br" | "pip_tl" | "pip_bl"`.
+pub fn macro_add_pip_clip(
+    mut proj: ProjectData,
+    mut seq: u64,
+    asset_id: str,
+    corner: str,
+    at_ms: i64,
+    dur_ms: i64,
+) -> str {
+    let v2_id = first_track_of_kind(proj, "overlay") ?? "trk_v2"
+    let cid = next_uid("pip", mut seq)
+    let end_ms = at_ms + (if dur_ms > 200 { dur_ms } else { 4000 })
+    let blend = if find_asset_index(proj, asset_id) is .Some(ai) {
+        if proj.assets[ai].kind == "image" { "normal" } else { "normal" }
+    } else {
+        "normal"
+    }
+    proj.clips.push(TimelineClip {
+        id: cid.clone()
+        track_id: move v2_id
+        kind: "pip"
+        label: "PiP (${corner})"
+        asset_id: .Some(asset_id.clone())
+        start_ms: at_ms
+        end_ms: end_ms
+        zoom_mode: corner.clone()
+        corner_radius: 12.0
+        border_width: 3.0
+        border_color: "#FFFFFF"
+        blend_mode: blend
+    })
+    sort_clips(mut proj)
+    move cid
+}
+
+/// Adds a Discord virtual collab avatar overlay clip (bottom-left reactive portrait) on `V2`.
+pub fn macro_add_collab_avatar(
+    mut proj: ProjectData,
+    mut seq: u64,
+    asset_id: str,
+    speaker_id: Option<str>,
+    at_ms: i64,
+    dur_ms: i64,
+) -> str {
+    let v2_id = first_track_of_kind(proj, "overlay") ?? "trk_v2"
+    let cid = next_uid("ava", mut seq)
+    let end_ms = at_ms + (if dur_ms > 200 { dur_ms } else { 6000 })
+    proj.clips.push(TimelineClip {
+        id: cid.clone()
+        track_id: move v2_id
+        kind: "avatar"
+        label: "Audio-Reactive Overlay"
+        asset_id: .Some(asset_id.clone())
+        start_ms: at_ms
+        end_ms: end_ms
+        zoom_mode: "avatar_bl"
+        reactive_bounce_px: 16.0
+        reactive_talk_scale: 1.06
+        reactive_dim_silent: true
+        reactive_speaker_id: speaker_id.clone()
+    })
+    sort_clips(mut proj)
+    move cid
+}
+
+/// Adds an FX bus clip on `FX1` (`monochrome`/`grayscale_flashback`, `crimson_tint`/`horror_red_tint`, `invert_luma`/`cursed_invert`, `frame_vignette`/`torn_frame`, `static_noise`/`tv_static`, `dip_black`).
+pub fn macro_add_fx_clip(
+    mut proj: ProjectData,
+    mut seq: u64,
+    fx_preset: str,
+    at_ms: i64,
+    dur_ms: i64,
+) -> str {
+    let fx_id = first_track_of_kind(proj, "fx") ?? "trk_fx"
+    let cid = next_uid("fx", mut seq)
+    let safe_dur = if dur_ms > 100 { dur_ms } else { 2500 }
+    let clip = TimelineClip {
+        id: cid.clone()
+        track_id: move fx_id
+        kind: "fx"
+        label: fx_preset.clone()
+        start_ms: at_ms
+        end_ms: at_ms + safe_dur
+    }
+    if fx_preset == "grayscale_flashback" || fx_preset == "monochrome" {
+        clip.label = "Monochrome"
+        clip.saturation = 0.0
+        clip.contrast = 1.12
+    } else if fx_preset == "horror_red_tint" || fx_preset == "crimson_tint" {
+        clip.label = "Crimson Tint"
+        clip.tint_color = "#FF1A1A"
+        clip.tint_strength = 0.62
+        clip.contrast = 1.25
+        clip.vignette_mode = "soft"
+        clip.vignette_strength = 0.7
+    } else if fx_preset == "cursed_invert" || fx_preset == "invert_luma" {
+        clip.label = "Invert Luma"
+        clip.invert_cursed = true
+    } else if fx_preset == "torn_frame" || fx_preset == "frame_vignette" {
+        clip.label = "Frame Vignette"
+        clip.vignette_mode = "torn"
+        clip.vignette_strength = 0.95
+    } else if fx_preset == "tv_static" || fx_preset == "static_noise" {
+        clip.label = "Static Noise"
+        clip.transition_in = "tv_static"
+        clip.transition_in_ms = safe_dur
+    } else if fx_preset == "dip_black" {
+        clip.label = "Fade to Black"
+        clip.transition_in = "dip_black"
+        clip.transition_in_ms = safe_dur / 2
+        clip.transition_out = "dip_black"
+        clip.transition_out_ms = safe_dur / 2
+    }
+    proj.clips.push(move clip)
+    sort_clips(mut proj)
+    move cid
+}
+
+// -----------------------------------------------------------------------------
+// Sony Vegas–Style Direct Manipulation, Magnetic Snap, Slip-Trim & Fades
+// -----------------------------------------------------------------------------
+
+/// Collects magnetic snap targets (origin, playhead, end, markers, and non-excluded event edges).
+pub fn collect_snap_points(proj: ProjectData, playhead_ms: i64, exclude_id: str) -> Vec<i64> {
+    let pts: Vec<i64> = [0, playhead_ms, proj.duration_ms]
+    for mk in proj.markers {
+        pts.push(mk.time_ms)
+    }
+    for sub in proj.subtitles {
+        if sub.id != exclude_id {
+            pts.push(sub.start_ms)
+            pts.push(sub.end_ms)
+        }
+    }
+    for cl in proj.clips {
+        if cl.id != exclude_id {
+            pts.push(cl.start_ms)
+            pts.push(cl.end_ms)
+        }
+    }
+    move pts
+}
+
+/// Snaps `raw_ms` to the nearest target in `pts` within `tol_ms`, returning `(snapped_ms, guide_opt)`.
+pub fn snap_time_ms(raw_ms: i64, snap_enabled: bool, pts: [i64], tol_ms: i64) -> (i64, Option<i64>) {
+    if !snap_enabled || tol_ms <= 0 {
+        return (raw_ms, .None)
+    }
+    let best_d: i64 = tol_ms + 1
+    let best_pt: Option<i64> = .None
+    for pt in pts {
+        let d = if pt >= raw_ms { pt - raw_ms } else { raw_ms - pt }
+        if d <= tol_ms && d < best_d {
+            best_d = d
+            best_pt = .Some(pt)
+        }
+    }
+    if best_pt is .Some(p) {
+        (p, .Some(p))
+    } else {
+        (raw_ms, .None)
+    }
+}
+
+/// Moves a timeline event (subtitle or clip) preserving its duration, snapping either edge magnetically.
+pub fn move_timeline_event(
+    mut proj: ProjectData,
+    is_sub: bool,
+    id: str,
+    raw_start_ms: i64,
+    snap_enabled: bool,
+    playhead_ms: i64,
+    tol_ms: i64,
+) -> Option<i64> {
+    let pts = collect_snap_points(proj, playhead_ms, id)
+    if is_sub {
+        let .Some(idx) = find_sub_index(proj, id) else { return .None }
+        let dur = std.num.max(120, proj.subtitles[idx].end_ms - proj.subtitles[idx].start_ms)
+        let start_try = std.num.max(0, raw_start_ms)
+        let (s_snap, s_guide) = snap_time_ms(start_try, snap_enabled, pts.view_of(), tol_ms)
+        let (e_snap, e_guide) = snap_time_ms(start_try + dur, snap_enabled, pts.view_of(), tol_ms)
+        let final_start = start_try
+        let guide: Option<i64> = .None
+        if s_guide is .Some(sg) {
+            final_start = std.num.max(0, s_snap)
+            guide = .Some(sg)
+        } else if e_guide is .Some(eg) {
+            final_start = std.num.max(0, e_snap - dur)
+            guide = .Some(eg)
+        }
+        proj.subtitles[idx].start_ms = final_start
+        proj.subtitles[idx].end_ms = final_start + dur
+        if final_start + dur > proj.duration_ms {
+            proj.duration_ms = final_start + dur
+        }
+        sort_subtitles(mut proj)
+        return guide
+    }
+
+    let .Some(idx) = find_clip_index(proj, id) else { return .None }
+    let dur = std.num.max(120, proj.clips[idx].end_ms - proj.clips[idx].start_ms)
+    let start_try = std.num.max(0, raw_start_ms)
+    let (s_snap, s_guide) = snap_time_ms(start_try, snap_enabled, pts.view_of(), tol_ms)
+    let (e_snap, e_guide) = snap_time_ms(start_try + dur, snap_enabled, pts.view_of(), tol_ms)
+    let final_start = start_try
+    let guide: Option<i64> = .None
+    if s_guide is .Some(sg) {
+        final_start = std.num.max(0, s_snap)
+        guide = .Some(sg)
+    } else if e_guide is .Some(eg) {
+        final_start = std.num.max(0, e_snap - dur)
+        guide = .Some(eg)
+    }
+    proj.clips[idx].start_ms = final_start
+    proj.clips[idx].end_ms = final_start + dur
+    if final_start + dur > proj.duration_ms {
+        proj.duration_ms = final_start + dur
+    }
+    sort_clips(mut proj)
+    guide
+}
+
+/// Trims left or right edge of an event (`>= 120ms`). Left-trimming a clip performs Sony Vegas slip-trim.
+pub fn trim_timeline_event(
+    mut proj: ProjectData,
+    is_sub: bool,
+    id: str,
+    trim_left: bool,
+    raw_ms: i64,
+    snap_enabled: bool,
+    playhead_ms: i64,
+    tol_ms: i64,
+) -> Option<i64> {
+    let pts = collect_snap_points(proj, playhead_ms, id)
+    let (snapped, guide) = snap_time_ms(std.num.max(0, raw_ms), snap_enabled, pts.view_of(), tol_ms)
+
+    if is_sub {
+        let .Some(idx) = find_sub_index(proj, id) else { return .None }
+        if trim_left {
+            let max_s = proj.subtitles[idx].end_ms - 120
+            proj.subtitles[idx].start_ms = std.num.clamp(snapped, 0, max_s)
+        } else {
+            let min_e = proj.subtitles[idx].start_ms + 120
+            let ne = std.num.max(min_e, snapped)
+            proj.subtitles[idx].end_ms = ne
+            if ne > proj.duration_ms { proj.duration_ms = ne }
+        }
+        let dur = proj.subtitles[idx].end_ms - proj.subtitles[idx].start_ms
+        if proj.subtitles[idx].fade_in_ms > dur / 2 { proj.subtitles[idx].fade_in_ms = dur / 2 }
+        if proj.subtitles[idx].fade_out_ms > dur / 2 { proj.subtitles[idx].fade_out_ms = dur / 2 }
+        sort_subtitles(mut proj)
+        return guide
+    }
+
+    let .Some(idx) = find_clip_index(proj, id) else { return .None }
+    if trim_left {
+        let old_s = proj.clips[idx].start_ms
+        let max_s = proj.clips[idx].end_ms - 120
+        let new_s = std.num.clamp(snapped, 0, max_s)
+        let delta = new_s - old_s
+        let new_src_in = proj.clips[idx].source_in_ms + (delta.to_f64() * proj.clips[idx].speed_rate).to_i64()
+        proj.clips[idx].source_in_ms = std.num.max(0, new_src_in)
+        proj.clips[idx].start_ms = new_s
+    } else {
+        let min_e = proj.clips[idx].start_ms + 120
+        let ne = std.num.max(min_e, snapped)
+        proj.clips[idx].end_ms = ne
+        if ne > proj.duration_ms { proj.duration_ms = ne }
+    }
+    let dur = proj.clips[idx].end_ms - proj.clips[idx].start_ms
+    if proj.clips[idx].fade_in_ms > dur / 2 { proj.clips[idx].fade_in_ms = dur / 2 }
+    if proj.clips[idx].fade_out_ms > dur / 2 { proj.clips[idx].fade_out_ms = dur / 2 }
+    sort_clips(mut proj)
+    guide
+}
+
+/// Adjusts a Sony Vegas top-corner fade-in or fade-out envelope duration (`[0, duration / 2]`).
+pub fn set_timeline_event_fade(
+    mut proj: ProjectData,
+    is_sub: bool,
+    id: str,
+    is_fade_in: bool,
+    fade_ms: i64,
+) {
+    if is_sub {
+        let .Some(idx) = find_sub_index(proj, id) else { return }
+        let half = std.num.max(0, (proj.subtitles[idx].end_ms - proj.subtitles[idx].start_ms) / 2)
+        let clamped = std.num.clamp(fade_ms, 0, half)
+        if is_fade_in {
+            proj.subtitles[idx].fade_in_ms = clamped
+        } else {
+            proj.subtitles[idx].fade_out_ms = clamped
+        }
+        return
+    }
+    let .Some(idx) = find_clip_index(proj, id) else { return }
+    let half = std.num.max(0, (proj.clips[idx].end_ms - proj.clips[idx].start_ms) / 2)
+    let clamped = std.num.clamp(fade_ms, 0, half)
+    if is_fade_in {
+        proj.clips[idx].fade_in_ms = clamped
+        if clamped > 0 && proj.clips[idx].transition_in == "none" {
+            proj.clips[idx].transition_in = "crossfade"
+        }
+        proj.clips[idx].transition_in_ms = clamped
+    } else {
+        proj.clips[idx].fade_out_ms = clamped
+        if clamped > 0 && proj.clips[idx].transition_out == "none" {
+            proj.clips[idx].transition_out = "crossfade"
+        }
+        proj.clips[idx].transition_out_ms = clamped
+    }
+}
+
+/// Classic Sony Vegas `S` split: splits the selected event under the cursor, or the active/main track event.
+pub fn split_vegas_at_cursor(
+    mut proj: ProjectData,
+    mut seq: u64,
+    selected_sub: Option<str>,
+    selected_clip: Option<str>,
+    active_track_id: str,
+    cursor_ms: i64,
+) -> (Option<str>, Option<str>) {
+    if selected_sub is .Some(sid) {
+        if find_sub_index(proj, sid) is .Some(i) {
+            if cursor_ms > proj.subtitles[i].start_ms + 80 && cursor_ms < proj.subtitles[i].end_ms - 80 {
+                if split_subtitle_at(mut proj, mut seq, sid, cursor_ms) is .Some(nid) {
+                    return (.Some(move nid), .None)
+                }
+            }
+        }
+    }
+    if selected_clip is .Some(cid) {
+        if find_clip_index(proj, cid) is .Some(i) {
+            if cursor_ms > proj.clips[i].start_ms + 80 && cursor_ms < proj.clips[i].end_ms - 80 {
+                if split_timeline_clip(mut proj, mut seq, cid, cursor_ms) is .Some(nid) {
+                    return (.None, .Some(move nid))
+                }
+            }
+        }
+    }
+    for i in 0..proj.subtitles.len() {
+        let sub = proj.subtitles[i]
+        let on_active = if sub.track_id is .Some(tid) { tid == active_track_id } else { false }
+        if on_active && cursor_ms > sub.start_ms + 80 && cursor_ms < sub.end_ms - 80 {
+            let sid = sub.id.clone()
+            if split_subtitle_at(mut proj, mut seq, sid, cursor_ms) is .Some(nid) {
+                return (.Some(move nid), .None)
+            }
+        }
+    }
+    for i in 0..proj.clips.len() {
+        let cl = proj.clips[i]
+        if cl.track_id == active_track_id && cursor_ms > cl.start_ms + 80 && cursor_ms < cl.end_ms - 80 {
+            let cid = cl.id.clone()
+            if split_timeline_clip(mut proj, mut seq, cid, cursor_ms) is .Some(nid) {
+                return (.None, .Some(move nid))
+            }
+        }
+    }
+    for i in 0..proj.clips.len() {
+        let cl = proj.clips[i]
+        if cl.kind == "video" && cursor_ms > cl.start_ms + 80 && cursor_ms < cl.end_ms - 80 {
+            let cid = cl.id.clone()
+            if split_timeline_clip(mut proj, mut seq, cid, cursor_ms) is .Some(nid) {
+                return (.None, .Some(move nid))
+            }
+        }
+    }
+    (.None, .None)
+}

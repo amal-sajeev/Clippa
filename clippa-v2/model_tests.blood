@@ -1,0 +1,214 @@
+namespace clippa
+
+test "style resolution chain and Scream Mode modifier" {
+    let p = new_starter_project()
+    let id = add_subtitle_at(mut p, mut 1u64, "trk_s1", 1000, 2000, .Some("spk_1"))
+    let st_spk = resolve_subtitle_style(p, p.subtitles[0])
+    assert st_spk.strokes.len() == 2u64
+
+    // Per-subtitle override beats speaker style
+    p.subtitles[0].style_override = .Some(SubtitleStyle { font_family: "Georgia", font_size: 72.0 })
+    let st_ov = resolve_subtitle_style(p, p.subtitles[0])
+    assert st_ov.font_family == "Georgia" && st_ov.font_size == 72.0
+
+    // Scream Mode forces uppercase, scale boost, tilt, shake, and motion blur
+    p.subtitles[0].scream_active = true
+    let st_scr = resolve_subtitle_style(p, p.subtitles[0])
+    assert st_scr.uppercase
+    assert st_scr.font_size > 100.0
+    assert st_scr.kinetic.shake_amp_x >= 4.0
+    assert st_scr.effects.directional_blur >= 2.0
+    assert id.len() > 0u64
+}
+
+test "history stack undo and redo" {
+    let p = new_starter_project()
+    let h = HistoryStack.new()
+    h.record("Add sub", p)
+    let _ = add_subtitle_at(mut p, mut 10u64, "trk_s1", 0, 1500, .None)
+    assert p.subtitles.len() == 1u64
+
+    let u = h.undo(mut p)
+    assert u is .Some(_)
+    assert p.subtitles.is_empty()
+
+    let r = h.redo(mut p)
+    assert r is .Some(_)
+    assert p.subtitles.len() == 1u64
+}
+
+test "subtitle CRUD, multiline split, merge, overlap, and speech snap" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let id1 = add_subtitle_at(mut p, mut seq, "trk_s1", 500, 2000, .None)
+    p.subtitles[0].text = "Line One\nLine Two"
+
+    // Chain next subtitle
+    let chained = chain_next_subtitle(mut p, mut seq, id1)
+    assert chained is .Some(_)
+    assert p.subtitles.len() == 2u64
+    assert p.subtitles[1].start_ms == 2500
+
+    // Multiline split
+    let split_opt = split_subtitle_at(mut p, mut seq, id1, 1500)
+    assert split_opt is .Some(_)
+    assert p.subtitles[0].text == "Line One"
+    assert p.subtitles[1].text == "Line Two"
+
+    // Merge back
+    assert merge_next_subtitle(mut p, id1)
+    assert p.subtitles[0].text == "Line One\nLine Two"
+
+    // Overlap detection
+    let _ = add_subtitle_at(mut p, mut seq, "trk_s1", 1000, 1000, .None)
+    let ov = detect_overlapping_sub_ids(p)
+    assert ov.len() >= 2u64
+
+    // Speech snap aligns subtitle bounds to active energy bins (within +/- 600ms window)
+    p.duration_ms = 10000
+    let peaks = Vec.filled<u8>(100u64, 0u8)
+    for b in 9u64..28u64 { peaks[b] = 180u8 }
+    assert snap_subtitle_to_speech(mut p, id1, peaks.view_of())
+    let .Some(si) = find_sub_index(p, id1) else {
+        assert false
+        return
+    }
+    assert p.subtitles[si].start_ms == 900
+    assert p.subtitles[si].end_ms == 2800
+}
+
+test "Nekomikuri VTuber macros and multicam POV switching" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let a1 = register_media_asset(mut p, mut seq, "pekora.mp4", "video", 20000, 1280u32, 720u32, 30.0)
+    let a2 = register_media_asset(mut p, mut seq, "subaru.mp4", "video", 20000, 1280u32, 720u32, 30.0)
+    let a_img = register_media_asset(mut p, mut seq, "haachama.png", "image", 5000, 640u32, 640u32, 60.0)
+    assert a1 != a2
+
+    // Switch POV at 5000ms
+    assert switch_multicam_pov(mut p, mut seq, a2, 5000) is .Some(_)
+    assert p.clips.len() >= 2u64
+
+    // 1-Click Punch-In, 3-Beat Zoom, PiP, Collab Avatar, and FX
+    assert macro_punch_in_avatar(mut p, mut seq, 2000, 1500) is .Some(_)
+    assert macro_three_beat_zoom(mut p, mut seq, 8000, 2100) is .Some(_)
+    let pip_id = macro_add_pip_clip(mut p, mut seq, a2, "pip_tr", 1000, 3000)
+    let ava_id = macro_add_collab_avatar(mut p, mut seq, a_img, .Some("spk_2"), 1000, 5000)
+    let fx_id = macro_add_fx_clip(mut p, mut seq, "grayscale_flashback", 4000, 2500)
+    assert pip_id.len() > 0u64 && ava_id.len() > 0u64 && fx_id.len() > 0u64
+
+    // Verify 3-beat zoom steps scale cleanly
+    let zb = TimelineClip { start_ms: 0, end_ms: 3000, zoom_mode: "three_beat_boom", zoom_target_scale: 2.3 }
+    let d1 = compute_layer_draw_spec(zb, 1920.0, 1080.0, 100, 0.0)
+    let d3 = compute_layer_draw_spec(zb, 1920.0, 1080.0, 2500, 0.0)
+    assert d3.crop_l > d1.crop_l
+}
+
+test "SRT, ASS, Whisper import and styled multi-stroke ASS export" {
+    let srt = "1\n00:00:01,200 --> 00:00:03,500\nHello Peko!\n\n2\n00:00:04,000 --> 00:00:06,250\nLine 1\nLine 2\n"
+    let subs = import_subtitles_from_text(srt, "srt", "trk_s1", 1u64)
+    assert subs.len() == 2u64
+    assert subs[0].start_ms == 1200 && subs[0].end_ms == 3500
+
+    let ass_in = "[Events]\nDialogue: 0,0:00:02.50,0:00:04.10,Default,,0,0,0,,{\\b1}Hi\\NSubaru!\n"
+    let subs_a = import_subtitles_from_text(ass_in, "ass", "trk_s1", 10u64)
+    assert subs_a.len() == 1u64
+    assert subs_a[0].start_ms == 2500 && subs_a[0].text == "Hi\nSubaru!"
+
+    let p = new_starter_project()
+    p.subtitles.push(SubtitleEntry { id: "s1", start_ms: 500, end_ms: 2500, text: "Test line", speaker_id: .Some("spk_1"), track_id: .Some("trk_s1") })
+    let out_ass = export_ass_string(p)
+    assert out_ass.contains("PlayResX: 1920")
+    assert out_ass.contains("Sub0_S0")
+    assert out_ass.contains("Sub0_S1")
+
+    let out_srt = export_srt_string(p)
+    assert out_srt.contains("00:00:00,500 --> 00:00:02,500")
+
+    let whisper = "{\"chunks\":[{\"timestamp\":[1.25,3.75],\"text\":\" Konpeko! \"}]}"
+    let ws = parse_whisper_chunks_json(whisper, "trk_s1", 100u64)
+    assert ws.len() == 1u64 && ws[0].start_ms == 1250 && ws[0].text == "Konpeko!"
+}
+
+test "project v2 round-trip and legacy v1.1 migration" {
+    let p = new_starter_project()
+    let _ = add_subtitle_at(mut p, mut 1u64, "trk_s1", 200, 1800, .Some("spk_1"))
+    p.subtitles[0].text = "Roundtrip test!"
+    let encoded = encode_project_pretty(p)
+    let .Ok(decoded) = decode_project_any(encoded) else {
+        assert false
+        return
+    }
+    assert decoded.subtitles.len() == 1u64
+    assert decoded.subtitles[0].text == "Roundtrip test!"
+
+    let v1_json = "{\"version\":\"1.1\",\"video_path\":\"C:/clip.mp4\",\"subtitles\":[{\"id\":\"old1\",\"start_ms\":100,\"end_ms\":900,\"text\":\"Old line\"}],\"speakers\":[],\"tracks\":[{\"id\":\"t1\",\"name\":\"Track 1\",\"visible\":true}]}"
+    let .Ok(migrated) = decode_project_any(v1_json) else {
+        assert false
+        return
+    }
+    assert migrated.version == "2.0"
+    assert migrated.subtitles.len() == 1u64
+    assert migrated.tracks.len() >= 6u64
+    assert migrated.assets.len() == 1u64
+}
+
+test "kinetic subtitle animation state and timecode parsing" {
+    assert parse_time_ms("01:02.345") == .Some(62345)
+    assert parse_time_ms("00:01:02,500") == .Some(62500)
+    assert parse_time_ms("0:01:02.50") == .Some(62500)
+
+    let st = SubtitleStyle {
+        transition: TransitionConfig { entry: "typewriter", entry_duration: 1000, exit: "fade_out", exit_duration: 200 }
+        kinetic: KineticConfig { shake_amp_x: 8.0, shake_amp_y: 6.0 }
+    }
+    let sub = SubtitleEntry { start_ms: 0, end_ms: 2000, text: "HELLO" }
+    let a = compute_sub_anim_state(st, sub, 500, 5u64)
+    assert a.reveal_chars >= 1 && a.reveal_chars <= 4
+
+    let st_k = SubtitleStyle {
+        transition: TransitionConfig { entry: "karaoke", entry_duration: 100 }
+    }
+    let ak = compute_sub_anim_state(st_k, sub, 1000, 5u64)
+    assert ak.karaoke_progress >= 0.45 && ak.karaoke_progress <= 0.55
+}
+
+test "Sony Vegas direct move, magnetic snap, slip-trim, fades, split, and solo/mute" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let aid = register_media_asset(mut p, mut seq, "clip.mp4", "video", 10000, 1920u32, 1080u32, 30.0)
+    assert aid.len() > 0u64
+    assert p.clips.len() == 1u64
+
+    // Add marker at 2000ms and drag event near it -> snaps magnetically to 2000ms
+    p.markers.push(TimelineMarker { id: "m1", time_ms: 2000, label: "Beat" })
+    let s1 = add_subtitle_at(mut p, mut seq, "trk_s1", 500, 1500, .None)
+    let g = move_timeline_event(mut p, true, s1, 2060, true, 0, 120)
+    assert g == .Some(2000)
+    let .Some(si) = find_sub_index(p, s1) else { assert false; return }
+    assert p.subtitles[si].start_ms == 2000
+    assert p.subtitles[si].end_ms == 3500
+
+    // Corner fade-in/fade-out clamped to half duration (750ms max for 1500ms event)
+    set_timeline_event_fade(mut p, true, s1, true, 1200)
+    assert p.subtitles[si].fade_in_ms == 750
+
+    // Left-trim video clip advances source_in_ms (true Sony Vegas slip-trim)
+    let cid = p.clips[0].id.clone()
+    let _ = trim_timeline_event(mut p, false, cid, true, 1000, false, 0, 0)
+    assert p.clips[0].start_ms == 1000
+    assert p.clips[0].source_in_ms == 1000
+
+    // Classic Vegas S split cuts selected event cleanly at cursor
+    let (ns, _nc) = split_vegas_at_cursor(mut p, mut seq, .Some(s1), .None, "trk_s1", 2750)
+    assert ns is .Some(_)
+    assert p.subtitles.len() == 2u64
+
+    // Track Solo overrides non-solo visual tracks
+    assert track_is_visible(p, "trk_v1")
+    for i in 0..p.tracks.len() {
+        if p.tracks[i].id == "trk_s1" { p.tracks[i].solo = true }
+    }
+    assert track_is_visible(p, "trk_s1")
+    assert !track_is_visible(p, "trk_v1")
+}

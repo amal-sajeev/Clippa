@@ -1,0 +1,806 @@
+namespace clippa
+
+// -----------------------------------------------------------------------------
+// Timecode & Hex Color Formatting / Parsing
+// -----------------------------------------------------------------------------
+
+priv fn pad2(n: i64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+priv fn pad3(n: i64) -> str {
+    if n < 10 {
+        "00${n}"
+    } else if n < 100 {
+        "0${n}"
+    } else {
+        "${n}"
+    }
+}
+
+/// Formats milliseconds as `MM:SS.mmm` (or `HH:MM:SS.mmm` when >= 1 hour).
+pub fn fmt_time_ms(raw_ms: i64) -> str {
+    let ms = if raw_ms < 0 { 0 } else { raw_ms }
+    let total_s = ms / 1000
+    let rem_ms = ms % 1000
+    let s = total_s % 60
+    let m = (total_s / 60) % 60
+    let h = total_s / 3600
+    if h > 0 {
+        "${pad2(h)}:${pad2(m)}:${pad2(s)}.${pad3(rem_ms)}"
+    } else {
+        "${pad2(m)}:${pad2(s)}.${pad3(rem_ms)}"
+    }
+}
+
+/// Formats milliseconds as SRT `HH:MM:SS,mmm`.
+priv fn fmt_srt_time(raw_ms: i64) -> str {
+    let ms = if raw_ms < 0 { 0 } else { raw_ms }
+    let total_s = ms / 1000
+    let rem_ms = ms % 1000
+    let s = total_s % 60
+    let m = (total_s / 60) % 60
+    let h = total_s / 3600
+    "${pad2(h)}:${pad2(m)}:${pad2(s)},${pad3(rem_ms)}"
+}
+
+/// Formats milliseconds as ASS `H:MM:SS.cc` (centiseconds).
+priv fn fmt_ass_time(raw_ms: i64) -> str {
+    let ms = if raw_ms < 0 { 0 } else { raw_ms }
+    let total_s = ms / 1000
+    let cs = (ms % 1000) / 10
+    let s = total_s % 60
+    let m = (total_s / 60) % 60
+    let h = total_s / 3600
+    "${h}:${pad2(m)}:${pad2(s)}.${pad2(cs)}"
+}
+
+/// Parses `MM:SS.mmm`, `HH:MM:SS.mmm`, `HH:MM:SS,mmm` (SRT), or `H:MM:SS.cc` (ASS).
+pub fn parse_time_ms(raw: str) -> Option<i64> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let normalized = trimmed.replace(",", ".")
+    let colon_parts = normalized.split(":")
+    let count = colon_parts.len()
+    if count < 2 || count > 3 {
+        return .None
+    }
+
+    let h: i64 = 0
+    let m_str: str = ""
+    let s_part: str = ""
+    if count == 3 {
+        let hv_opt: Option<i64> = try std.num.parse_i64(colon_parts[0].trim())
+        let .Some(hv) = hv_opt else { return .None }
+        h = hv
+        m_str = colon_parts[1].trim()
+        s_part = colon_parts[2].trim()
+    } else {
+        m_str = colon_parts[0].trim()
+        s_part = colon_parts[1].trim()
+    }
+    let m_opt: Option<i64> = try std.num.parse_i64(m_str)
+    let .Some(m) = m_opt else { return .None }
+
+    let dot_parts = s_part.split(".")
+    let sec_opt: Option<i64> = try std.num.parse_i64(dot_parts[0].trim())
+    let .Some(sec) = sec_opt else { return .None }
+    let ms_frac: i64 = 0
+    if dot_parts.len() >= 2 {
+        let frac = dot_parts[1].trim()
+        let flen = frac.len()
+        if flen == 1 {
+            let d_opt: Option<i64> = try std.num.parse_i64(frac)
+            let .Some(d) = d_opt else { return .None }
+            ms_frac = d * 100
+        } else if flen == 2 {
+            let d_opt: Option<i64> = try std.num.parse_i64(frac)
+            let .Some(d) = d_opt else { return .None }
+            ms_frac = d * 10
+        } else if flen >= 3 {
+            let take3: view str = frac[0..3]
+            let d_opt: Option<i64> = try std.num.parse_i64(take3)
+            let .Some(d) = d_opt else { return .None }
+            ms_frac = d
+        }
+    }
+    if h < 0 || m < 0 || sec < 0 || ms_frac < 0 {
+        return .None
+    }
+    .Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + ms_frac)
+}
+
+priv fn hex_digit_val(b: u8) -> u32 {
+    if b >= '0' && b <= '9' {
+        (b - '0').to_u32()
+    } else if b >= 'a' && b <= 'f' {
+        (b - 'a').to_u32() + 10u32
+    } else if b >= 'A' && b <= 'F' {
+        (b - 'A').to_u32() + 10u32
+    } else {
+        0u32
+    }
+}
+
+priv fn hex_byte_at(bytes: [u8], idx: u64) -> u32 {
+    if idx + 1 >= bytes.len() {
+        return 0u32
+    }
+    (hex_digit_val(bytes[idx]) << 4u32) | hex_digit_val(bytes[idx + 1])
+}
+
+/// Parses `#RRGGBB` into `0xRRGGBBu32`.
+pub fn parse_hex_rgb24(hex: str) -> u32 {
+    let t = hex.trim()
+    let b: [u8] = t
+    let start: u64 = if b.len() > 0 && b[0] == '#' { 1u64 } else { 0u64 }
+    if b.len() >= start + 6u64 {
+        let r = hex_byte_at(b, start)
+        let g = hex_byte_at(b, start + 2u64)
+        let bl = hex_byte_at(b, start + 4u64)
+        (r << 16u32) | (g << 8u32) | bl
+    } else {
+        0xFFFFFFu32
+    }
+}
+
+/// Parses `#RRGGBB` + opacity (`0.0..1.0`) into `0xRRGGBBAAu32`.
+pub fn parse_hex_rgba(hex: str, opacity: f64) -> u32 {
+    let rgb = parse_hex_rgb24(hex)
+    let clamped = std.num.clamp(opacity, 0.0, 1.0)
+    let a = (clamped * 255.0 + 0.5).to_u32()
+    (rgb << 8u32) | (a & 0xFFu32)
+}
+
+priv fn hex_byte_upper(v: u32) -> str {
+    let digits: [u8] = "0123456789ABCDEF"
+    let hi = ((v >> 4u32) & 0xFu32).to_u64()
+    let lo = (v & 0xFu32).to_u64()
+    let b = std.bytes.Bytes.with_capacity(2)
+    b.push_byte(digits[hi])
+    b.push_byte(digits[lo])
+    b.to_str() ?? "00"
+}
+
+/// Converts `#RRGGBB` + opacity into ASS `&HAABBGGRR` format (where 00 = opaque, FF = transparent).
+priv fn color_to_ass(hex: str, opacity: f64) -> str {
+    let rgb = parse_hex_rgb24(hex)
+    let r = (rgb >> 16u32) & 0xFFu32
+    let g = (rgb >> 8u32) & 0xFFu32
+    let bl = rgb & 0xFFu32
+    let clamped = std.num.clamp(opacity, 0.0, 1.0)
+    let alpha = ((1.0 - clamped) * 255.0 + 0.5).to_u32() & 0xFFu32
+    "&H${hex_byte_upper(alpha)}${hex_byte_upper(bl)}${hex_byte_upper(g)}${hex_byte_upper(r)}"
+}
+
+/// Converts text to ASCII uppercase (for Scream Mode & style case transform).
+priv fn ascii_upper_str(s: str) -> str {
+    let src: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    for i in 0..src.len() {
+        let ch = src[i]
+        if ch >= 'a' && ch <= 'z' {
+            out.push_byte(ch - ('a' - 'A'))
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+// -----------------------------------------------------------------------------
+// Subtitle Import: SRT, VTT, ASS/SSA
+// -----------------------------------------------------------------------------
+
+priv fn strip_bom_and_cr(raw: str) -> str {
+    let cleaned = raw.replace("\r\n", "\n").replace("\r", "\n")
+    let b: [u8] = cleaned
+    if b.len() >= 3u64 && b[0] == 0xEFu8 && b[1] == 0xBBu8 && b[2] == 0xBFu8 {
+        let tail: view str = cleaned[3u64..cleaned.len()]
+        tail.to_owned()
+    } else {
+        move cleaned
+    }
+}
+
+priv fn strip_ass_tags(raw: str) -> str {
+    let src: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let in_brace = false
+    let i: u64 = 0
+    while i < src.len() {
+        let ch = src[i]
+        if ch == '{' {
+            in_brace = true
+            i += 1
+        } else if ch == '}' {
+            in_brace = false
+            i += 1
+        } else if in_brace {
+            i += 1
+        } else if ch == '\\' && i + 1 < src.len() {
+            let nxt = src[i + 1]
+            if nxt == 'N' || nxt == 'n' {
+                out.push_byte('\n')
+                i += 2
+            } else if nxt == 'h' {
+                out.push_byte(' ')
+                i += 2
+            } else {
+                out.push_byte(ch)
+                i += 1
+            }
+        } else {
+            out.push_byte(ch)
+            i += 1
+        }
+    }
+    out.to_str() ?? raw.clone()
+}
+
+priv fn parse_ass_dialogue_line(line: str, track_id: str, id_num: u64) -> Option<SubtitleEntry> {
+    if !line.starts_with("Dialogue:") {
+        return .None
+    }
+    let after: view str = line[9u64..line.len()]
+    let trimmed = after.trim()
+    let b: [u8] = trimmed
+    let commas: Vec<u64> = []
+    for i in 0..b.len() {
+        if b[i] == ',' {
+            commas.push(i)
+            if commas.len() >= 9u64 {
+                break
+            }
+        }
+    }
+    if commas.len() < 9u64 {
+        return .None
+    }
+    let start_view: view str = trimmed[(commas[0] + 1u64)..commas[1]]
+    let end_view: view str = trimmed[(commas[1] + 1u64)..commas[2]]
+    let text_view: view str = trimmed[(commas[8] + 1u64)..trimmed.len()]
+    let .Some(s_ms) = parse_time_ms(start_view.to_owned()) else { return .None }
+    let .Some(e_ms) = parse_time_ms(end_view.to_owned()) else { return .None }
+    let clean_text = strip_ass_tags(text_view.to_owned()).trim()
+    if clean_text.is_empty() {
+        return .None
+    }
+    .Some(SubtitleEntry {
+        id: "imp_${id_num}"
+        start_ms: s_ms
+        end_ms: if e_ms > s_ms { e_ms } else { s_ms + 500 }
+        text: move clean_text
+        track_id: .Some(track_id.clone())
+    })
+}
+
+priv fn strip_html_tags_basic(raw: str) -> str {
+    let src: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let in_tag = false
+    for i in 0..src.len() {
+        let ch = src[i]
+        if ch == '<' {
+            in_tag = true
+        } else if ch == '>' {
+            in_tag = false
+        } else if !in_tag {
+            out.push_byte(ch)
+        }
+    }
+    out.to_str() ?? raw.clone()
+}
+
+priv fn parse_srt_or_vtt(text: str, track_id: str, seed: u64) -> Vec<SubtitleEntry> {
+    let lines = text.lines()
+    let out: Vec<SubtitleEntry> = []
+    let next_id = seed
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.contains("-->") {
+            let parts = line.split("-->")
+            if parts.len() >= 2 {
+                let s_raw = parts[0].trim()
+                let e_tokens = parts[1].trim().split(" ")
+                let e_raw = if e_tokens.len() > 0 { e_tokens[0].trim() } else { parts[1].trim() }
+                let s_opt = parse_time_ms(s_raw)
+                let e_opt = parse_time_ms(e_raw)
+                if s_opt is .Some(s_ms) && e_opt is .Some(e_ms) {
+                    let body = ""
+                    let j = i + 1u64
+                    while j < lines.len() {
+                        let bline = lines[j].trim()
+                        if bline.is_empty() {
+                            break
+                        }
+                        if !body.is_empty() {
+                            body.push("\n")
+                        }
+                        body.push(strip_html_tags_basic(bline))
+                        j += 1u64
+                    }
+                    if !body.is_empty() {
+                        out.push(SubtitleEntry {
+                            id: "imp_${next_id}"
+                            start_ms: s_ms
+                            end_ms: if e_ms > s_ms { e_ms } else { s_ms + 500 }
+                            text: move body
+                            track_id: .Some(track_id.clone())
+                        })
+                        next_id += 1u64
+                    }
+                    i = j + 1u64
+                    continue
+                }
+            }
+        }
+        i += 1u64
+    }
+    move out
+}
+
+/// Imports SRT, VTT, ASS, or SSA subtitles into `SubtitleEntry` records assigned to `track_id`.
+pub fn import_subtitles_from_text(raw: str, format_hint: str, track_id: str, next_id_seed: u64) -> Vec<SubtitleEntry> {
+    let text = strip_bom_and_cr(raw)
+    let is_ass = format_hint == "ass" || format_hint == "ssa" || text.contains("[Events]") || text.contains("Dialogue:")
+    if is_ass {
+        let out: Vec<SubtitleEntry> = []
+        let nid = next_id_seed
+        for line in text.lines() {
+            let trimmed = line.trim()
+            if parse_ass_dialogue_line(trimmed, track_id, nid) is .Some(entry) {
+                out.push(move entry)
+                nid += 1u64
+            }
+        }
+        move out
+    } else {
+        parse_srt_or_vtt(text, track_id, next_id_seed)
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Subtitle Export: SRT & Full Multi-Stroke Styled ASS v4.00+
+// -----------------------------------------------------------------------------
+
+priv fn is_track_visible(proj: ProjectData, track_id: Option<str>) -> bool {
+    if track_id is .Some(tid) {
+        for tr in proj.tracks {
+            if tr.id == tid {
+                return tr.visible
+            }
+        }
+    }
+    true
+}
+
+priv fn sorted_visible_subs(proj: ProjectData) -> Vec<SubtitleEntry> {
+    let vis: Vec<SubtitleEntry> = []
+    for sub in proj.subtitles {
+        if is_track_visible(proj, sub.track_id) {
+            vis.push(sub.clone())
+        }
+    }
+    vis.sort_by { a, b =>
+        if a.start_ms < b.start_ms {
+            Ordering.Less
+        } else if a.start_ms > b.start_ms {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    move vis
+}
+
+/// Exports visible subtitles to standard SubRip (`.srt`).
+pub fn export_srt_string(proj: ProjectData) -> str {
+    let subs = sorted_visible_subs(proj)
+    let out = std.bytes.Bytes.with_capacity(subs.len() * 64u64 + 16u64)
+    for i in 0..subs.len() {
+        let s = subs[i]
+        out.push_u64(i + 1u64)
+        out.push_str("\n${fmt_srt_time(s.start_ms)} --> ${fmt_srt_time(s.end_ms)}\n")
+        out.push_str(s.text)
+        out.push_str("\n\n")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ass_alignment(pos: Position) -> u32 {
+    let h: u32 = if pos.alignment == "left" {
+        0u32
+    } else if pos.alignment == "right" {
+        2u32
+    } else {
+        1u32
+    }
+    let v: u32 = if pos.vertical == "top" {
+        2u32
+    } else if pos.vertical == "middle" {
+        1u32
+    } else {
+        0u32
+    }
+    v * 3u32 + h + 1u32
+}
+
+priv fn build_ass_override_tags(st: SubtitleStyle, sub: SubtitleEntry, w: f64, h: f64) -> str {
+    let tags = ""
+    let dur = if sub.end_ms > sub.start_ms { sub.end_ms - sub.start_ms } else { 100 }
+    let pos = st.position
+
+    // Custom position or slide transition \move
+    let base_x = if pos.custom_x is .Some(cx) { cx * (w / 1920.0) } else { w * 0.5 }
+    let base_y = if pos.custom_y is .Some(cy) {
+        cy * (h / 1080.0)
+    } else if pos.vertical == "top" {
+        pos.margin_vertical * (h / 1080.0) + st.font_size
+    } else if pos.vertical == "middle" {
+        h * 0.5
+    } else {
+        h - pos.margin_vertical * (h / 1080.0)
+    }
+
+    let tr = st.transition
+    if tr.entry == "slide_left" {
+        tags.push("\\move(${(base_x - 360.0).to_i64()},${base_y.to_i64()},${base_x.to_i64()},${base_y.to_i64()},0,${tr.entry_duration})")
+    } else if tr.entry == "slide_right" {
+        tags.push("\\move(${(base_x + 360.0).to_i64()},${base_y.to_i64()},${base_x.to_i64()},${base_y.to_i64()},0,${tr.entry_duration})")
+    } else if tr.entry == "slide_bottom" {
+        tags.push("\\move(${base_x.to_i64()},${(base_y + 220.0).to_i64()},${base_x.to_i64()},${base_y.to_i64()},0,${tr.entry_duration})")
+    } else if tr.entry == "slide_top" {
+        tags.push("\\move(${base_x.to_i64()},${(base_y - 220.0).to_i64()},${base_x.to_i64()},${base_y.to_i64()},0,${tr.entry_duration})")
+    } else if pos.vertical == "custom" && (pos.custom_x is .Some(_) || pos.custom_y is .Some(_)) {
+        tags.push("\\pos(${base_x.to_i64()},${base_y.to_i64()})")
+    }
+
+    if tr.entry == "fade_in" || tr.exit == "fade_out" {
+        let fi = if tr.entry == "fade_in" { tr.entry_duration } else { 0 }
+        let fo = if tr.exit == "fade_out" { tr.exit_duration } else { 0 }
+        tags.push("\\fad(${fi},${fo})")
+    }
+    if tr.entry == "blur_in" {
+        tags.push("\\blur18\\t(0,${tr.entry_duration},\\blur0)")
+    }
+    if tr.exit == "blur_out" {
+        let es = if dur > tr.exit_duration { dur - tr.exit_duration } else { 0 }
+        tags.push("\\t(${es},${dur},\\blur18)")
+    }
+    if tr.entry == "scale_up" || tr.entry == "bounce" {
+        let sx = st.scale_x.to_i64()
+        let sy = st.scale_y.to_i64()
+        tags.push("\\fscx15\\fscy15\\t(0,${tr.entry_duration},\\fscx${sx}\\fscy${sy})")
+    }
+    if tr.entry == "scale_down" {
+        let sx = st.scale_x.to_i64()
+        let sy = st.scale_y.to_i64()
+        tags.push("\\fscx180\\fscy180\\t(0,${tr.entry_duration},\\fscx${sx}\\fscy${sy})")
+    }
+    if tr.exit == "scale_down" {
+        let es = if dur > tr.exit_duration { dur - tr.exit_duration } else { 0 }
+        tags.push("\\t(${es},${dur},\\fscx10\\fscy10)")
+    }
+    if tr.entry == "rotate_in" {
+        let target_r = (-st.rotation_deg).to_i64()
+        tags.push("\\frz90\\t(0,${tr.entry_duration},\\frz${target_r})")
+    }
+    if tr.exit == "rotate_out" {
+        let es = if dur > tr.exit_duration { dur - tr.exit_duration } else { 0 }
+        tags.push("\\t(${es},${dur},\\frz-90)")
+    }
+    if st.effects.gaussian_blur > 0.1 {
+        tags.push("\\blur${st.effects.gaussian_blur.to_i64()}")
+    }
+    if tags.is_empty() {
+        ""
+    } else {
+        "{${tags}}"
+    }
+}
+
+/// Exports full styled multi-stroke ASS v4.00+ preserving speakers, tracks, Scream Mode, and tags.
+pub fn export_ass_string(proj: ProjectData) -> str {
+    let w = proj.canvas_width
+    let h = proj.canvas_height
+    let subs = sorted_visible_subs(proj)
+
+    let out = std.bytes.Bytes.with_capacity(subs.len() * 256u64 + 512u64)
+    out.push_str("[Script Info]\n")
+    out.push_str("Title: ${proj.title}\n")
+    out.push_str("ScriptType: v4.00+\n")
+    out.push_str("PlayResX: ${w}\n")
+    out.push_str("PlayResY: ${h}\n")
+    out.push_str("WrapStyle: 0\n")
+    out.push_str("ScaledBorderAndShadow: yes\n\n")
+    out.push_str("[V4+ Styles]\n")
+    out.push_str("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
+
+    let styles_resolved: Vec<SubtitleStyle> = []
+    for i in 0..subs.len() {
+        let st = resolve_subtitle_style(proj, subs[i])
+        let sname = "Sub${i}"
+        let align = ass_alignment(st.position)
+        let ml = st.position.margin_left.to_i64()
+        let mr = st.position.margin_right.to_i64()
+        let mv = st.position.margin_vertical.to_i64()
+        let bold: i64 = if st.bold { -1 } else { 0 }
+        let italic: i64 = if st.italic { -1 } else { 0 }
+        let under: i64 = if st.underline { -1 } else { 0 }
+        let angle = -st.rotation_deg
+
+        let border_style: i64 = if st.background_box.enabled { 3 } else { 1 }
+        let sh_dist = if st.shadows.len() > 0 {
+            std.num.max(st.shadows[0].offset_x.abs(), st.shadows[0].offset_y.abs())
+        } else {
+            0.0
+        }
+        let sh_color = if st.background_box.enabled {
+            color_to_ass(st.background_box.color, st.background_box.opacity)
+        } else if st.shadows.len() > 0 {
+            color_to_ass(st.shadows[0].color, st.shadows[0].opacity)
+        } else {
+            "&H80000000"
+        }
+
+        // Emit one style per stroke layer
+        for si in 0..st.strokes.len() {
+            let sk = st.strokes[si]
+            let sc = color_to_ass(sk.color, sk.opacity)
+            out.push_str("Style: ${sname}_S${si},${st.font_family},${st.font_size.to_i64()},${sc},${sc},${sc},${sh_color},${bold},${italic},${under},0,${st.scale_x.to_i64()},${st.scale_y.to_i64()},${st.letter_spacing},${angle},1,${sk.width},${sh_dist},${align},${ml},${mr},${mv},1\n")
+        }
+
+        let prim = color_to_ass(st.color, st.opacity)
+        let sec = color_to_ass(st.secondary_color, st.opacity)
+        let out_c = if st.background_box.enabled { sh_color.clone() } else { "&H00000000" }
+        let bg_pad = if st.background_box.enabled { st.background_box.padding_v } else { 0.0 }
+        out.push_str("Style: ${sname},${st.font_family},${st.font_size.to_i64()},${prim},${sec},${out_c},${sh_color},${bold},${italic},${under},0,${st.scale_x.to_i64()},${st.scale_y.to_i64()},${st.letter_spacing},${angle},${border_style},${bg_pad},${sh_dist},${align},${ml},${mr},${mv},1\n")
+        styles_resolved.push(move st)
+    }
+
+    out.push_str("\n[Events]\n")
+    out.push_str("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+
+    for i in 0..subs.len() {
+        let sub = subs[i]
+        let st = styles_resolved[i]
+        let t_start = fmt_ass_time(sub.start_ms)
+        let t_end = fmt_ass_time(sub.end_ms)
+        let display_text = if st.uppercase { ascii_upper_str(sub.text) } else { sub.text.clone() }
+        let ass_text = display_text.replace("\n", "\\N")
+        let tag_block = build_ass_override_tags(st, sub, w.to_f64(), h.to_f64())
+
+        // Layered strokes widest -> narrowest
+        let stroke_indices: Vec<u64> = []
+        for si in 0..st.strokes.len() {
+            stroke_indices.push(si)
+        }
+        stroke_indices.sort_by { a, b =>
+            if st.strokes[a].width > st.strokes[b].width {
+                Ordering.Less
+            } else if st.strokes[a].width < st.strokes[b].width {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        }
+        for li in 0..stroke_indices.len() {
+            let si = stroke_indices[li]
+            out.push_str("Dialogue: ${li},${t_start},${t_end},Sub${i}_S${si},,0,0,0,,${tag_block}${ass_text}\n")
+        }
+        out.push_str("Dialogue: ${st.strokes.len()},${t_start},${t_end},Sub${i},,0,0,0,,${tag_block}${ass_text}\n")
+    }
+
+    out.to_str() ?? ""
+}
+
+// -----------------------------------------------------------------------------
+// Whisper JSON Output Parser (`insanely-fast-whisper` format)
+// -----------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct WhisperChunkJson {
+    timestamp: Vec<Option<f64>> = []
+    text: str = ""
+}
+
+@derive(std.Json)
+priv struct WhisperOutputJson {
+    chunks: Vec<WhisperChunkJson> = []
+}
+
+/// Parses `insanely-fast-whisper` output JSON into `SubtitleEntry` blocks on `track_id`.
+pub fn parse_whisper_chunks_json(raw_json: str, track_id: str, start_id: u64) -> Vec<SubtitleEntry> {
+    let parsed = try std.json.decode<WhisperOutputJson>(raw_json)
+    let .Ok(doc) = parsed else { return [] }
+    let out: Vec<SubtitleEntry> = []
+    let nid = start_id
+    for ch in doc.chunks {
+        let t = ch.text.trim()
+        if t.is_empty() {
+            continue
+        }
+        let s_sec = if ch.timestamp.len() >= 1 { ch.timestamp[0] ?? 0.0 } else { 0.0 }
+        let e_sec = if ch.timestamp.len() >= 2 { ch.timestamp[1] ?? (s_sec + 2.0) } else { s_sec + 2.0 }
+        let s_ms = (s_sec * 1000.0).to_i64()
+        let e_ms = (e_sec * 1000.0).to_i64()
+        out.push(SubtitleEntry {
+            id: "wh_${nid}"
+            start_ms: if s_ms < 0 { 0 } else { s_ms }
+            end_ms: if e_ms > s_ms { e_ms } else { s_ms + 500 }
+            text: move t
+            track_id: .Some(track_id.clone())
+        })
+        nid += 1u64
+    }
+    move out
+}
+
+// -----------------------------------------------------------------------------
+// Project Save/Load & Automatic ClippaClippa v1.0 / v1.1 -> v2.0 Migration
+// -----------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct LegacyTrackV1 {
+    id: str = ""
+    name: str = "Track 1"
+    style: SubtitleStyle = SubtitleStyle {}
+    visible: bool = true
+}
+
+@derive(std.Json)
+priv struct LegacySpeakerV1 {
+    id: str = ""
+    name: str = "Speaker"
+    style: SubtitleStyle = SubtitleStyle {}
+}
+
+@derive(std.Json)
+priv struct LegacySubV1 {
+    id: str = ""
+    start_ms: i64 = 0
+    end_ms: i64 = 2000
+    text: str = ""
+    speaker_id: Option<str> = .None
+    track_id: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct LegacyProjectV1 {
+    version: str = "1.0"
+    video_path: Option<str> = .None
+    subtitles: Vec<LegacySubV1> = []
+    speakers: Vec<LegacySpeakerV1> = []
+    tracks: Vec<LegacyTrackV1> = []
+    default_style: SubtitleStyle = SubtitleStyle {}
+}
+
+/// Encodes `ProjectData` as pretty-printed `.clippa` v2.0 JSON.
+pub fn encode_project_pretty(proj: ProjectData) -> str {
+    let compact = std.json.encode<ProjectData>(proj)
+    (try std.json.format_pretty(compact)).ok() ?? compact
+}
+
+/// Decodes either a v2.0 `.clippa` file or automatically migrates a legacy v1.0 / v1.1 `.clippa` file.
+pub fn decode_project_any(raw: str) -> Result<ProjectData, str> {
+    let trimmed = strip_bom_and_cr(raw).trim()
+    let is_v1 = trimmed.contains("\"version\": \"1.") || trimmed.contains("\"version\":\"1.") || (!trimmed.contains("\"version\": \"2.") && !trimmed.contains("\"version\":\"2.") && trimmed.contains("\"subtitles\""))
+
+    if !is_v1 {
+        let r2 = try std.json.decode<ProjectData>(trimmed)
+        if move r2 is .Ok(proj) {
+            if proj.tracks.is_empty() {
+                let starter = new_starter_project()
+                proj.tracks = starter.tracks
+            }
+            return .Ok(move proj)
+        }
+    }
+
+    // Fallback: migrate ClippaClippa v1.0 / v1.1 JSON
+    let r1 = try std.json.decode<LegacyProjectV1>(trimmed)
+    let .Ok(leg) = r1 else {
+        return .Err("Failed to parse .clippa project JSON (v1 or v2).")
+    }
+
+    let starter = new_starter_project()
+    let out_tracks: Vec<Track> = []
+    let fallback_track_id = "trk_s1"
+
+    if leg.tracks.is_empty() {
+        out_tracks.push(Track {
+            id: "trk_s1"
+            name: "Track 1"
+            kind: "subtitle"
+            role: "dialogue"
+            visible: true
+            style: leg.default_style.clone()
+        })
+    } else {
+        fallback_track_id = leg.tracks[0].id.clone()
+        for t in leg.tracks {
+            out_tracks.push(Track {
+                id: t.id.clone()
+                name: t.name.clone()
+                kind: "subtitle"
+                role: "dialogue"
+                visible: t.visible
+                style: t.style.clone()
+            })
+        }
+    }
+
+    // Append v2 NLE lanes (V1, V2, FX1, A1, A2)
+    for st_tr in starter.tracks {
+        if st_tr.kind != "subtitle" {
+            out_tracks.push(st_tr.clone())
+        }
+    }
+
+    let badge_palette: Vec<str> = ["#3949AB", "#C4A024", "#8D561E", "#E94560", "#4ECDC4", "#A55EEA"]
+    let out_speakers: Vec<Speaker> = []
+    for i in 0..leg.speakers.len() {
+        let sp = leg.speakers[i]
+        out_speakers.push(Speaker {
+            id: sp.id.clone()
+            name: sp.name.clone()
+            badge_color: badge_palette[i % badge_palette.len()].clone()
+            style: sp.style.clone()
+        })
+    }
+
+    let out_subs: Vec<SubtitleEntry> = []
+    let max_end: i64 = 10000
+    for s in leg.subtitles {
+        if s.end_ms > max_end {
+            max_end = s.end_ms
+        }
+        let tid = if s.track_id is .Some(t) { t.clone() } else { fallback_track_id.clone() }
+        out_subs.push(SubtitleEntry {
+            id: s.id.clone()
+            start_ms: s.start_ms
+            end_ms: s.end_ms
+            text: s.text.clone()
+            speaker_id: s.speaker_id.clone()
+            track_id: .Some(move tid)
+        })
+    }
+
+    let out_assets: Vec<MediaAsset> = []
+    let out_clips: Vec<TimelineClip> = []
+    if leg.video_path is .Some(vp) && !vp.is_empty() {
+        out_assets.push(MediaAsset {
+            id: "ast_v1_migrated"
+            name: vp.clone()
+            kind: "video"
+            path: vp.clone()
+            duration_ms: max_end
+        })
+        out_clips.push(TimelineClip {
+            id: "clp_v1_migrated"
+            track_id: "trk_v1"
+            kind: "video"
+            label: "Migrated Video"
+            asset_id: .Some("ast_v1_migrated")
+            start_ms: 0
+            end_ms: max_end
+        })
+    }
+
+    .Ok(ProjectData {
+        version: "2.0"
+        title: "Migrated v1 Project"
+        video_path: leg.video_path
+        duration_ms: max_end
+        assets: move out_assets
+        speakers: move out_speakers
+        tracks: move out_tracks
+        subtitles: move out_subs
+        clips: move out_clips
+        default_style: leg.default_style
+    })
+}

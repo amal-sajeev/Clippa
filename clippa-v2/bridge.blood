@@ -1,0 +1,269 @@
+namespace clippa
+
+@repr(C)
+@derive(Copy, abi.C)
+pub struct NativeStroke {
+    pub width: f32 = 4.0
+    pub rgba: u32 = 0x000000FFu32
+    pub join_kind: u32 = 0u32
+    pub pad: u32 = 0u32
+}
+
+@repr(C)
+@derive(Copy, abi.C)
+pub struct NativeShadow {
+    pub offset_x: f32 = 2.0
+    pub offset_y: f32 = 2.0
+    pub blur: f32 = 4.0
+    pub rgba: u32 = 0x000000CCu32
+}
+
+@repr(C)
+@derive(Copy, abi.C)
+pub struct NativeMediaInfo {
+    pub duration_ms: i64 = 0
+    pub width: u32 = 1920u32
+    pub height: u32 = 1080u32
+    pub fps_milli: u32 = 30000u32
+    pub has_audio: u32 = 0u32
+}
+
+@repr(C)
+@derive(Copy, abi.C)
+pub struct NativeSubDraw {
+    pub font_size: f32 = 48.0
+    pub pos_x: f32 = 960.0
+    pub pos_y: f32 = 1020.0
+    pub max_width: f32 = 1800.0
+    pub scale_x: f32 = 100.0
+    pub scale_y: f32 = 100.0
+    pub rotation_deg: f32 = 0.0
+    pub letter_spacing: f32 = 0.0
+    pub line_height_mult: f32 = 1.25
+    pub opacity: f32 = 1.0
+    pub bold: u32 = 1u32
+    pub italic: u32 = 0u32
+    pub underline: u32 = 0u32
+    pub align_h: u32 = 1u32
+    pub fill_rgba: u32 = 0xFFFFFFFFu32
+    pub secondary_rgba: u32 = 0xFFE066FFu32
+    pub use_gradient: u32 = 0u32
+    pub reveal_chars: i32 = -1
+    pub karaoke_progress: f32 = -1.0
+    pub bg_enabled: u32 = 0u32
+    pub bg_rgba: u32 = 0x00000099u32
+    pub bg_border_rgba: u32 = 0xFFFFFFFFu32
+    pub bg_pad_h: f32 = 14.0
+    pub bg_pad_v: f32 = 7.0
+    pub bg_radius: f32 = 6.0
+    pub bg_border_w: f32 = 0.0
+    pub gaussian_blur: f32 = 0.0
+    pub outer_glow: f32 = 0.0
+    pub outer_glow_rgba: u32 = 0xFFFFFFFFu32
+    pub neon_glow: f32 = 0.0
+    pub neon_glow_rgba: u32 = 0x00FFFFFFu32
+    pub chromatic_aberration: f32 = 0.0
+    pub directional_blur: f32 = 0.0
+    pub directional_blur_angle: f32 = 0.0
+}
+
+@repr(C)
+@derive(Copy, abi.C)
+pub struct NativeLayerDraw {
+    pub source_time_ms: i64 = 0
+    pub dst_x: f32 = 0.0
+    pub dst_y: f32 = 0.0
+    pub dst_w: f32 = 1920.0
+    pub dst_h: f32 = 1080.0
+    pub crop_l: f32 = 0.0
+    pub crop_r: f32 = 0.0
+    pub crop_t: f32 = 0.0
+    pub crop_b: f32 = 0.0
+    pub rotation_deg: f32 = 0.0
+    pub opacity: f32 = 1.0
+    pub corner_radius: f32 = 0.0
+    pub border_w: f32 = 0.0
+    pub border_rgba: u32 = 0xFFFFFFFFu32
+    pub blend_mode: u32 = 0u32
+    pub chroma_mode: u32 = 0u32
+    pub chroma_tol: f32 = 0.22
+    pub saturation: f32 = 1.0
+    pub contrast: f32 = 1.0
+    pub brightness: f32 = 0.0
+    pub tint_rgb: u32 = 0xFF1A1Au32
+    pub tint_strength: f32 = 0.0
+    pub invert_cursed: u32 = 0u32
+    pub pixelate: f32 = 0.0
+}
+
+pub extern service ClippaNative {
+    fn list_fonts(@ptr mut out_utf8: [u8], out_cap: u64) -> u64 = "clippa_native_list_fonts"
+    fn open_file_dialog(
+        @ptr title: [u8], title_len: u64,
+        filter_kind: u32,
+        @ptr mut out_utf8: [u8], out_cap: u64,
+    ) -> u64 = "clippa_native_open_file_dialog"
+    fn save_file_dialog(
+        @ptr title: [u8], title_len: u64,
+        @ptr default_name: [u8], default_name_len: u64,
+        filter_kind: u32,
+        @ptr mut out_utf8: [u8], out_cap: u64,
+    ) -> u64 = "clippa_native_save_file_dialog"
+    fn probe_media(
+        @ptr path_utf8: [u8], path_len: u64,
+        mut out_info: NativeMediaInfo,
+    ) -> u32 = "clippa_native_probe_media"
+    fn extract_waveform(
+        @ptr path_utf8: [u8], path_len: u64,
+        @ptr mut out_peaks: [u8], num_bins: u64,
+    ) -> u32 = "clippa_native_extract_waveform"
+    fn extract_waveform_window(
+        @ptr path_utf8: [u8], path_len: u64,
+        start_ms: i64, dur_ms: i64,
+        @ptr mut out_peaks: [u8], num_bins: u64,
+    ) -> u32 = "clippa_native_extract_waveform_window"
+    fn set_decode_fps(fps: u32) = "clippa_native_set_decode_fps"
+    fn begin_frame(width: u32, height: u32, bg_rgba: u32) -> u32 = "clippa_native_begin_frame"
+    fn draw_media_layer(
+        @ptr path_utf8: [u8], path_len: u64,
+        is_image: u32,
+        spec: NativeLayerDraw,
+    ) -> u32 = "clippa_native_draw_media_layer"
+    fn apply_post_fx(
+        vignette_mode: u32, vignette_strength: f32,
+        fade_black: f32, fade_white: f32,
+        tv_static_strength: f32, seed: u32,
+    ) -> u32 = "clippa_native_apply_post_fx"
+    fn draw_subtitle(
+        @ptr font_utf8: [u8], font_len: u64,
+        @ptr text_utf8: [u8], text_len: u64,
+        spec: NativeSubDraw,
+        @ptr strokes: [NativeStroke], stroke_count: u64,
+        @ptr shadows: [NativeShadow], shadow_count: u64,
+    ) -> u32 = "clippa_native_draw_subtitle"
+    fn end_frame(@ptr mut out_rgba: [u8], out_len: u64) -> u32 = "clippa_native_end_frame"
+    fn save_png(
+        @ptr path_utf8: [u8], path_len: u64,
+        @ptr rgba: [u8], rgba_len: u64,
+        width: u32, height: u32,
+    ) -> u32 = "clippa_native_save_png"
+    fn audio_load_source(@ptr path_utf8: [u8], path_len: u64) -> u32 = "clippa_native_audio_load_source"
+    fn audio_set_state(playing: u32, time_ms: i64, volume: f32, speed_rate: f32, preserve_pitch: u32) = "clippa_native_audio_set_state"
+    fn audio_get_time_ms() -> i64 = "clippa_native_audio_get_time_ms"
+    fn audio_play_sfx(@ptr path_utf8: [u8], path_len: u64, volume: f32) -> u32 = "clippa_native_audio_play_sfx"
+    fn export_begin(
+        @ptr out_path: [u8], out_path_len: u64,
+        @ptr audio_src_path: [u8], audio_src_len: u64,
+        width: u32, height: u32, fps: u32,
+        @ptr vcodec: [u8], vcodec_len: u64,
+        crf: u32,
+        @ptr preset: [u8], preset_len: u64,
+        @ptr acodec: [u8], acodec_len: u64,
+        @ptr abitrate: [u8], abitrate_len: u64,
+        transparent_alpha: u32,
+        normalize_lufs: u32,
+        scream_limiter: u32,
+        audio_start_ms: i64,
+        audio_dur_ms: i64,
+    ) -> u32 = "clippa_native_export_begin"
+    fn export_write_frame(@ptr rgba: [u8], rgba_len: u64) -> u32 = "clippa_native_export_write_frame"
+    fn export_finish() -> u32 = "clippa_native_export_finish"
+    fn export_cancel() = "clippa_native_export_cancel"
+    fn transcribe_start(
+        @ptr video_path: [u8], video_len: u64,
+        @ptr lang: [u8], lang_len: u64,
+        @ptr task: [u8], task_len: u64,
+        @ptr device: [u8], device_len: u64,
+        batch_size: u32,
+    ) -> u32 = "clippa_native_transcribe_start"
+    fn transcribe_poll(
+        @ptr mut out_json_or_err: [u8], out_cap: u64,
+        mut out_written: u64,
+    ) -> u32 = "clippa_native_transcribe_poll"
+    fn transcribe_cancel() = "clippa_native_transcribe_cancel"
+    // Multi-threaded HTTP/1.1 + 64-bit byte-range streamer
+    fn http_start(@ptr web_root: [u8], web_root_len: u64, preferred_port: u32) -> u32 = "clippa_native_http_start"
+    fn http_stop() = "clippa_native_http_stop"
+    fn http_register_media(@ptr id: [u8], id_len: u64, @ptr path: [u8], path_len: u64) = "clippa_native_http_register_media"
+    fn http_pop_req(
+        wait_ms: u32,
+        mut out_req_id: u64,
+        @ptr mut out_method: [u8], method_cap: u64, mut out_method_len: u64,
+        @ptr mut out_path: [u8], path_cap: u64, mut out_path_len: u64,
+        @ptr mut out_body: [u8], body_cap: u64, mut out_body_len: u64,
+    ) -> u32 = "clippa_native_http_pop_req"
+    fn http_reply(
+        req_id: u64,
+        status_code: u32,
+        @ptr content_type: [u8], ct_len: u64,
+        @ptr body: [u8], body_len: u64,
+    ) = "clippa_native_http_reply"
+    // Native Win32 Edge WebView2 host window
+    fn webview_open(
+        @ptr url: [u8], url_len: u64,
+        @ptr title: [u8], title_len: u64,
+        width: u32, height: u32,
+    ) -> u32 = "clippa_native_webview_open"
+    fn webview_is_open() -> u32 = "clippa_native_webview_is_open"
+    fn webview_set_dark(dark: u32) = "clippa_native_webview_set_dark"
+    fn webview_close() = "clippa_native_webview_close"
+}
+
+/// Safe wrapper: enumerates system DirectWrite font families into a `Vec<str>`.
+pub fn query_system_fonts() -> Vec<str> needs { ClippaNative } {
+    let cap: u64 = 131072u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let written = ClippaNative.list_fonts(mut buf.items.slice_mut(0u64, cap), cap)
+    if written == 0u64 {
+        return ["Inter Tight", "Arial Rounded MT Bold", "Arial", "Segoe UI", "Georgia", "JetBrains Mono"]
+    }
+    let raw = std.text.from_utf8_lossy(buf.view_of()[0u64..written])
+    let out: Vec<str> = []
+    for line in raw.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            out.push(move t)
+        }
+    }
+    if out.is_empty() {
+        return ["Inter Tight", "Arial Rounded MT Bold", "Arial", "Segoe UI", "Georgia", "JetBrains Mono"]
+    }
+    move out
+}
+
+/// Safe wrapper: opens a native Windows file open dialog (`filter_kind`: 1=Video, 2=Subs, 3=Project, 4=Image, 5=Audio).
+pub fn pick_open_file(title: str, filter_kind: u32) -> Option<str> needs { ClippaNative } {
+    let tb = std.bytes.of_str(title)
+    let cap: u64 = 4096u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.open_file_dialog(tb.view_of(), tb.len(), filter_kind, mut buf.items.slice_mut(0u64, cap), cap)
+    if n == 0u64 {
+        return .None
+    }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Safe wrapper: opens a native Windows file save dialog.
+pub fn pick_save_file(title: str, default_name: str, filter_kind: u32) -> Option<str> needs { ClippaNative } {
+    let tb = std.bytes.of_str(title)
+    let db = std.bytes.of_str(default_name)
+    let cap: u64 = 4096u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.save_file_dialog(
+        tb.view_of(), tb.len(),
+        db.view_of(), db.len(),
+        filter_kind,
+        mut buf.items.slice_mut(0u64, cap), cap,
+    )
+    if n == 0u64 {
+        return .None
+    }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Registers an asset ID -> absolute local file path with the HTTP 64-bit byte-range streamer.
+pub fn register_http_media(asset_id: str, file_path: str) needs { ClippaNative } {
+    let ib = std.bytes.of_str(asset_id)
+    let pb = std.bytes.of_str(file_path)
+    ClippaNative.http_register_media(ib.view_of(), ib.len(), pb.view_of(), pb.len())
+}

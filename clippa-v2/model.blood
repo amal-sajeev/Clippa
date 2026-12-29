@@ -1,0 +1,377 @@
+namespace clippa
+
+/// Single outline layer on a subtitle (ordered widest-to-narrowest or layered in order).
+@derive(std.Json, Eq, Show)
+pub struct Stroke {
+    pub width: f64 = 4.0
+    pub color: str = "#000000"
+    pub opacity: f64 = 1.0
+    pub join: str = "round"
+}
+
+/// Drop shadow layer on a subtitle.
+@derive(std.Json, Eq, Show)
+pub struct Shadow {
+    pub offset_x: f64 = 2.5
+    pub offset_y: f64 = 3.0
+    pub blur: f64 = 5.0
+    pub color: str = "#000000"
+    pub opacity: f64 = 0.85
+}
+
+/// Colored / bordered backdrop box behind subtitle lines.
+@derive(std.Json, Eq, Show)
+pub struct BackgroundBox {
+    pub enabled: bool = false
+    pub color: str = "#000000"
+    pub opacity: f64 = 0.6
+    pub padding_h: f64 = 14.0
+    pub padding_v: f64 = 7.0
+    pub border_radius: f64 = 6.0
+    pub border_color: str = "#FFFFFF"
+    pub border_width: f64 = 0.0
+}
+
+/// Screen placement & avatar-collision settings (normalized to 1920x1080 canvas coordinates).
+@derive(std.Json, Eq, Show)
+pub struct Position {
+    pub alignment: str = "center"
+    pub vertical: str = "bottom"
+    pub custom_x: Option<f64> = .None
+    pub custom_y: Option<f64> = .None
+    pub margin_left: f64 = 32.0
+    pub margin_right: f64 = 32.0
+    pub margin_vertical: f64 = 52.0
+    pub avoid_avatar_zone: bool = true
+}
+
+/// Entry & exit transitions (100% unified across preview and export).
+@derive(std.Json, Eq, Show)
+pub struct TransitionConfig {
+    pub entry: str = "none"
+    pub entry_duration: i64 = 220
+    pub exit: str = "none"
+    pub exit_duration: i64 = 180
+}
+
+/// Raster / shader effects applied to a subtitle block.
+@derive(std.Json, Eq, Show)
+pub struct EffectConfig {
+    pub gaussian_blur: f64 = 0.0
+    pub outer_glow: f64 = 0.0
+    pub outer_glow_color: str = "#FFFFFF"
+    pub neon_glow: f64 = 0.0
+    pub neon_glow_color: str = "#00FFFF"
+    pub chromatic_aberration: f64 = 0.0
+    pub glitch_intensity: f64 = 0.0
+    pub pixelate: f64 = 0.0
+    pub directional_blur: f64 = 0.0
+    pub directional_blur_angle: f64 = 0.0
+}
+
+/// Continuous procedural kinetic motion (Scream shake, raspy duck wobble, heartbeat pulse, wave).
+@derive(std.Json, Eq, Show)
+pub struct KineticConfig {
+    pub shake_amp_x: f64 = 0.0
+    pub shake_amp_y: f64 = 0.0
+    pub shake_rot_deg: f64 = 0.0
+    pub shake_freq_hz: f64 = 28.0
+    pub wobble_amp_deg: f64 = 0.0
+    pub wobble_freq_hz: f64 = 3.5
+    pub pulse_amp: f64 = 0.0
+    pub pulse_freq_hz: f64 = 2.5
+    pub wave_amp_px: f64 = 0.0
+}
+
+/// Complete VTuber typography, multi-stroke, shadow, box, transition, effect, and kinetic style.
+@derive(std.Json, Eq, Show)
+pub struct SubtitleStyle {
+    pub font_family: str = "Arial Rounded MT Bold"
+    pub font_size: f64 = 52.0
+    pub bold: bool = true
+    pub italic: bool = false
+    pub underline: bool = false
+    pub uppercase: bool = false
+    pub color: str = "#FFFFFF"
+    pub opacity: f64 = 1.0
+    pub secondary_color: str = "#FFE066"
+    pub use_gradient: bool = false
+    pub letter_spacing: f64 = 0.0
+    pub line_height: f64 = 1.25
+    pub scale_x: f64 = 100.0
+    pub scale_y: f64 = 100.0
+    pub rotation_deg: f64 = 0.0
+    pub strokes: Vec<Stroke> = []
+    pub shadows: Vec<Shadow> = []
+    pub background_box: BackgroundBox = BackgroundBox {}
+    pub position: Position = Position {}
+    pub transition: TransitionConfig = TransitionConfig {}
+    pub effects: EffectConfig = EffectConfig {}
+    pub kinetic: KineticConfig = KineticConfig {}
+}
+
+pub fn default_subtitle_style() -> SubtitleStyle {
+    SubtitleStyle {
+        strokes: [Stroke { width: 5.0, color: "#000000", opacity: 1.0, join: "round" }]
+        shadows: [Shadow { offset_x: 2.5, offset_y: 3.0, blur: 5.0, color: "#000000", opacity: 0.85 }]
+    }
+}
+
+/// Named style preset stored in presets library or user kits.
+@derive(std.Json, Eq, Show)
+pub struct StylePreset {
+    pub name: str = "Default"
+    pub category: str = "Studio"
+    pub style: SubtitleStyle = SubtitleStyle {}
+}
+
+/// Single subtitle / caption event on a subtitle track.
+@derive(std.Json, Eq, Show)
+pub struct SubtitleEntry {
+    pub id: str = ""
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 2000
+    pub text: str = ""
+    pub jp_ref_text: str = ""
+    pub speaker_id: Option<str> = .None
+    pub track_id: Option<str> = .None
+    pub style_override: Option<SubtitleStyle> = .None
+    pub scream_active: bool = false
+    pub highlight_word: str = ""
+    pub fade_in_ms: i64 = 0
+    pub fade_out_ms: i64 = 0
+}
+
+/// Named speaker / voice style profile (assignable via keys 1-9).
+@derive(std.Json, Eq, Show)
+pub struct Speaker {
+    pub id: str = ""
+    pub name: str = "Speaker"
+    pub badge_color: str = "#2B5B84"
+    pub avatar_asset_id: Option<str> = .None
+    pub style: SubtitleStyle = SubtitleStyle {}
+}
+
+/// Timeline track (kind: "subtitle" | "video" | "overlay" | "fx" | "audio").
+@derive(std.Json, Eq, Show)
+pub struct Track {
+    pub id: str = ""
+    pub name: str = "Track 1"
+    pub kind: str = "subtitle"
+    pub role: str = "dialogue"
+    pub visible: bool = true
+    pub muted: bool = false
+    pub solo: bool = false
+    pub locked: bool = false
+    pub gain_db: f64 = 0.0
+    pub auto_duck: bool = false
+    pub duck_amount_db: f64 = -12.0
+    pub style: SubtitleStyle = SubtitleStyle {}
+}
+
+/// Source media item in the Multi-POV Media & Asset Bin.
+@derive(std.Json, Eq, Show)
+pub struct MediaAsset {
+    pub id: str = ""
+    pub name: str = ""
+    pub kind: str = "video"
+    pub path: str = ""
+    pub duration_ms: i64 = 0
+    pub width: u32 = 1920
+    pub height: u32 = 1080
+    pub fps: f64 = 30.0
+    pub sync_offset_ms: i64 = 0
+    pub avatar_rect_x: f64 = 0.72
+    pub avatar_rect_y: f64 = 0.36
+    pub avatar_rect_w: f64 = 0.28
+    pub avatar_rect_h: f64 = 0.64
+}
+
+/// NLE clip on a Video, Overlay/PiP/Avatar, Adjustment FX, or Audio/SFX track.
+@derive(std.Json, Eq, Show)
+pub struct TimelineClip {
+    pub id: str = ""
+    pub track_id: str = ""
+    pub kind: str = "video"
+    pub label: str = "Clip"
+    pub asset_id: Option<str> = .None
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 5000
+    pub source_in_ms: i64 = 0
+    pub speed_rate: f64 = 1.0
+    pub preserve_pitch: bool = true
+    pub pos_x: f64 = 0.0
+    pub pos_y: f64 = 0.0
+    pub scale: f64 = 1.0
+    pub rotation_deg: f64 = 0.0
+    pub opacity: f64 = 1.0
+    pub zoom_mode: str = "none"
+    pub zoom_target_scale: f64 = 2.25
+    pub zoom_focus_x: f64 = 0.85
+    pub zoom_focus_y: f64 = 0.62
+    pub crop_l: f64 = 0.0
+    pub crop_r: f64 = 0.0
+    pub crop_t: f64 = 0.0
+    pub crop_b: f64 = 0.0
+    pub corner_radius: f64 = 0.0
+    pub border_width: f64 = 0.0
+    pub border_color: str = "#FFFFFF"
+    pub blend_mode: str = "normal"
+    pub chroma_key_mode: str = "none"
+    pub chroma_tolerance: f64 = 0.22
+    pub saturation: f64 = 1.0
+    pub contrast: f64 = 1.0
+    pub brightness: f64 = 0.0
+    pub tint_color: str = "#FF1A1A"
+    pub tint_strength: f64 = 0.0
+    pub invert_cursed: bool = false
+    pub vignette_mode: str = "none"
+    pub vignette_strength: f64 = 0.0
+    pub camera_shake: f64 = 0.0
+    pub pixelate: f64 = 0.0
+    pub transition_in: str = "none"
+    pub transition_in_ms: i64 = 250
+    pub transition_out: str = "none"
+    pub transition_out_ms: i64 = 250
+    pub reactive_bounce_px: f64 = 14.0
+    pub reactive_talk_scale: f64 = 1.05
+    pub reactive_dim_silent: bool = true
+    pub reactive_speaker_id: Option<str> = .None
+    pub gain_db: f64 = 0.0
+    pub fade_in_ms: i64 = 15
+    pub fade_out_ms: i64 = 15
+}
+
+/// Named marker on the timeline ruler (`M`).
+@derive(std.Json, Eq, Show)
+pub struct TimelineMarker {
+    pub id: str = ""
+    pub time_ms: i64 = 0
+    pub label: str = "Marker"
+    pub color: str = "#E94560"
+}
+
+/// Broadcast loudness & VTuber scream-protection audio chain settings.
+@derive(Copy, std.Json, Eq, Show)
+pub struct AudioMasterConfig {
+    pub master_volume: f64 = 1.0
+    pub hpf_hz: f64 = 90.0
+    pub scream_compressor: bool = true
+    pub limiter_ceiling_dbtp: f64 = -1.0
+    pub normalize_lufs: bool = true
+    pub target_lufs: f64 = -14.0
+    pub auto_crossfade_ms: i64 = 12
+}
+
+/// Render / Export configuration (full v1 parity + Shorts/4K/LUFS/YouTube presets).
+@derive(std.Json, Eq, Show)
+pub struct RenderOptions {
+    pub render_mode: str = "normal"
+    pub subs_only_transparent: bool = false
+    pub subs_only_bg_color: str = "#00FF00"
+    pub codec: str = "libx264"
+    pub resolution: str = "1920x1080"
+    pub width: u32 = 1920
+    pub height: u32 = 1080
+    pub crf: u32 = 18
+    pub preset: str = "medium"
+    pub fps: u32 = 60
+    pub use_source_fps: bool = true
+    pub audio_codec: str = "aac"
+    pub audio_bitrate: str = "192k"
+    pub container: str = ".mp4"
+    pub range_only: bool = false
+    pub in_ms: i64 = 0
+    pub out_ms: i64 = 0
+}
+
+/// Complete ClippaClippa v2 Project Document (backwards-compatible with v1 `.clippa` files).
+@derive(std.Json, Eq, Show)
+pub struct ProjectData {
+    pub version: str = "2.0"
+    pub title: str = "Untitled VTuber Clip"
+    pub canvas_width: u32 = 1920
+    pub canvas_height: u32 = 1080
+    pub canvas_fps: f64 = 60.0
+    pub video_path: Option<str> = .None
+    pub duration_ms: i64 = 60000
+    pub assets: Vec<MediaAsset> = []
+    pub speakers: Vec<Speaker> = []
+    pub tracks: Vec<Track> = []
+    pub subtitles: Vec<SubtitleEntry> = []
+    pub clips: Vec<TimelineClip> = []
+    pub markers: Vec<TimelineMarker> = []
+    pub default_style: SubtitleStyle = SubtitleStyle {}
+    pub audio_master: AudioMasterConfig = AudioMasterConfig {}
+    pub user_presets: Vec<StylePreset> = []
+}
+
+/// Resolves the effective style for a subtitle entry following:
+/// `style_override` > `speaker.style` > `track.style` > `default_style`,
+/// and applies dynamic Scream Mode emphasis when `sub.scream_active` is enabled.
+pub fn resolve_subtitle_style(proj: ProjectData, sub: SubtitleEntry) -> SubtitleStyle {
+    let base = if sub.style_override is .Some(ov) {
+        ov.clone()
+    } else if sub.speaker_id is .Some(sid) {
+        let found: Option<SubtitleStyle> = .None
+        for sp in proj.speakers {
+            if sp.id == sid {
+                found = .Some(sp.style.clone())
+                break
+            }
+        }
+        if move found is .Some(st) {
+            move st
+        } else {
+            resolve_track_or_default_style(proj, sub.track_id)
+        }
+    } else {
+        resolve_track_or_default_style(proj, sub.track_id)
+    }
+
+    if sub.scream_active {
+        apply_scream_modifier(move base)
+    } else {
+        move base
+    }
+}
+
+priv fn resolve_track_or_default_style(proj: ProjectData, track_id: Option<str>) -> SubtitleStyle {
+    if track_id is .Some(tid) {
+        for tr in proj.tracks {
+            if tr.id == tid {
+                return tr.style.clone()
+            }
+        }
+    }
+    proj.default_style.clone()
+}
+
+/// Applies Nekomikuri-style Scream Mode kinetic emphasis to any style.
+pub fn apply_scream_modifier(move st: SubtitleStyle) -> SubtitleStyle {
+    st.uppercase = true
+    st.font_size = st.font_size * 1.42
+    if st.position.vertical == "bottom" && st.position.margin_vertical < 96.0 {
+        st.position.margin_vertical = 96.0
+    }
+    if st.rotation_deg == 0.0 {
+        st.rotation_deg = -4.5
+    }
+    if st.kinetic.shake_amp_x < 4.0 {
+        st.kinetic.shake_amp_x = 6.5
+    }
+    if st.kinetic.shake_amp_y < 4.0 {
+        st.kinetic.shake_amp_y = 5.5
+    }
+    if st.kinetic.shake_rot_deg < 1.5 {
+        st.kinetic.shake_rot_deg = 2.2
+    }
+    if st.effects.directional_blur < 2.0 {
+        st.effects.directional_blur = 3.5
+    }
+    if st.transition.entry == "none" {
+        st.transition.entry = "scale_up"
+        st.transition.entry_duration = 110
+    }
+    move st
+}

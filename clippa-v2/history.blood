@@ -1,0 +1,85 @@
+namespace clippa
+
+pub const MAX_UNDO_STEPS: u64 = 200
+
+/// Full transactional Undo/Redo history covering 100% of project edits
+/// (subtitles, clips, styles, speakers, tracks, audio mixer, and macros).
+pub struct HistoryEntry {
+    pub label: str = ""
+    pub snapshot: ProjectData = ProjectData {}
+}
+
+pub struct HistoryStack {
+    pub undo_items: Vec<HistoryEntry> = []
+    pub redo_items: Vec<HistoryEntry> = []
+    pub dirty: bool = false
+    pub last_action: str = "Ready"
+}
+
+pub fn HistoryStack.new() -> HistoryStack {
+    HistoryStack {}
+}
+
+/// Records the BEFORE state of `project` right before mutating it.
+pub fn HistoryStack.record(mut h: HistoryStack, label: str, before: ProjectData) {
+    if h.undo_items.len() >= MAX_UNDO_STEPS {
+        // Drop oldest entry cleanly
+        let trimmed: Vec<HistoryEntry> = Vec.with_capacity<HistoryEntry>(MAX_UNDO_STEPS)
+        for i in 1..h.undo_items.len() {
+            trimmed.push(h.undo_items[i].clone())
+        }
+        h.undo_items = move trimmed
+    }
+    h.undo_items.push(HistoryEntry {
+        label: label.clone()
+        snapshot: before.clone()
+    })
+    h.redo_items.clear()
+    h.dirty = true
+    h.last_action = label.clone()
+}
+
+/// Undoes the most recent edit, pushing `current` onto `redo_items`.
+pub fn HistoryStack.undo(mut h: HistoryStack, mut current: ProjectData) -> Option<str> {
+    if h.undo_items.is_empty() {
+        return .None
+    }
+    let last_idx = h.undo_items.len() - 1
+    let entry = h.undo_items[last_idx].clone()
+    h.undo_items.truncate(last_idx)
+
+    h.redo_items.push(HistoryEntry {
+        label: entry.label.clone()
+        snapshot: current.clone()
+    })
+    current = entry.snapshot
+    h.dirty = true
+    h.last_action = "Undo: ${entry.label}"
+    .Some(entry.label)
+}
+
+/// Redoes the most recently undone edit, pushing `current` back onto `undo_items`.
+pub fn HistoryStack.redo(mut h: HistoryStack, mut current: ProjectData) -> Option<str> {
+    if h.redo_items.is_empty() {
+        return .None
+    }
+    let last_idx = h.redo_items.len() - 1
+    let entry = h.redo_items[last_idx].clone()
+    h.redo_items.truncate(last_idx)
+
+    h.undo_items.push(HistoryEntry {
+        label: entry.label.clone()
+        snapshot: current.clone()
+    })
+    current = entry.snapshot
+    h.dirty = true
+    h.last_action = "Redo: ${entry.label}"
+    .Some(entry.label)
+}
+
+pub fn HistoryStack.clear(mut h: HistoryStack) {
+    h.undo_items.clear()
+    h.redo_items.clear()
+    h.dirty = false
+    h.last_action = "Loaded"
+}

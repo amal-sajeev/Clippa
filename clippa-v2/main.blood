@@ -1,0 +1,192 @@
+namespace clippa
+
+priv fn resolve_web_root() -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.exists("web/index.html")).ok() ?? false {
+        return "web"
+    }
+    if (try std.sys.Fs.exists("clippa-v2/web/index.html")).ok() ?? false {
+        return "clippa-v2/web"
+    }
+    "web"
+}
+
+priv fn seed_demo_captions(mut s: BackendState) {
+    s.project.title = "ClippaClippa v2 — Studio Showcase"
+    let base_t: i64 = if s.project.duration_ms > 60000 { 60000 } else { 0 }
+    if s.project.duration_ms < 14000 {
+        s.project.duration_ms = 14000
+    }
+    s.project.subtitles.push(SubtitleEntry {
+        id: "sub_d1"
+        start_ms: base_t + 400
+        end_ms: base_t + 3800
+        text: "Hardware-decoded 1080p60 playback over Blood."
+        speaker_id: .Some("spk_1")
+        track_id: .Some("trk_s1")
+        fade_in_ms: 280
+        fade_out_ms: 340
+    })
+    s.project.subtitles.push(SubtitleEntry {
+        id: "sub_d2"
+        start_ms: base_t + 4100
+        end_ms: base_t + 7800
+        text: "Press S to split · F8 toggles magnetic snap."
+        speaker_id: .Some("spk_2")
+        track_id: .Some("trk_s1")
+        fade_in_ms: 220
+        fade_out_ms: 300
+    })
+    s.project.subtitles.push(SubtitleEntry {
+        id: "sub_d3"
+        start_ms: base_t + 8100
+        end_ms: base_t + 11800
+        text: "Drag any caption right on the live stage."
+        speaker_id: .Some("spk_3")
+        track_id: .Some("trk_s1")
+        scream_active: true
+    })
+    s.project.subtitles.push(SubtitleEntry {
+        id: "sub_s1"
+        start_ms: base_t
+        end_ms: base_t + 6500
+        text: "MULTI-TRACK EDIT\nSTUDIO TIMELINE"
+        track_id: .Some("trk_s2")
+        fade_in_ms: 350
+        fade_out_ms: 420
+        style_override: .Some(SubtitleStyle {
+            font_family: "Segoe UI"
+            font_size: 36.0
+            bold: true
+            color: "#FFE885"
+            strokes: [
+                Stroke { width: 6.0, color: "#111816", opacity: 1.0, join: "round" },
+            ]
+            shadows: [Shadow { offset_x: 2.0, offset_y: 2.0, blur: 6.0, color: "#000000", opacity: 0.85 }]
+            position: Position { alignment: "left", vertical: "custom", custom_x: .Some(88.0), custom_y: .Some(180.0), avoid_avatar_zone: false }
+        })
+    })
+    s.project.markers.push(TimelineMarker { id: "mk_1", time_ms: base_t + 1600, label: "Cut Mark" })
+    s.project.markers.push(TimelineMarker { id: "mk_2", time_ms: base_t + 7800, label: "Transition" })
+    let _ = macro_add_fx_clip(mut s.project, mut s.seq, "frame_vignette", base_t + 8000, 3800)
+    s.history.record("Add video clip", s.project)
+    s.history.record("Trim caption fade-in", s.project)
+    push_log(mut s, "ok", "Demo Ready", "Loaded multi-track showcase", base_t)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ClippaNative } {
+        let args = std.os.args()
+        let server_only = false
+        let demo_mode = false
+        let port: u32 = 0u32
+        let open_media_path: Option<str> = .None
+
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--server-only" {
+                server_only = true
+            } else if a == "--demo" {
+                demo_mode = true
+            } else if a == "--port" && i + 1u64 < args.len() {
+                i += 1u64
+                let p64: u64 = (try std.num.parse_u64(args[i])).ok() ?? 0u64
+                port = p64.to_u32()
+            } else if a == "--open" && i + 1u64 < args.len() {
+                i += 1u64
+                open_media_path = .Some(args[i].clone())
+            }
+            i += 1u64
+        }
+
+        let web_root = resolve_web_root()
+        let wr_bytes = std.bytes.of_str(web_root)
+        let bound_port = ClippaNative.http_start(wr_bytes.view_of(), wr_bytes.len(), port)
+        if bound_port == 0u32 {
+            return 2u8
+        }
+
+        let state = BackendState {
+            project: new_starter_project()
+            presets: builtin_style_presets()
+            system_fonts: query_system_fonts()
+            last_autosave_ns: std.perf.now_ns()
+        }
+        push_log(mut state, "info", "Studio Ready", "Blood backend on 127.0.0.1:${bound_port}", 0)
+
+        if open_media_path is .Some(mp) && !mp.is_empty() {
+            let _ = load_media_into_backend(mut state, mp, infer_media_kind(mp))
+        }
+        if demo_mode {
+            seed_demo_captions(mut state)
+        }
+
+        let url = "http://127.0.0.1:${bound_port}/"
+        if server_only {
+            std.sys.Stdio.eprintln("CLIPPA_SERVER_URL=${url}")
+        } else {
+            let ub = std.bytes.of_str(url)
+            let tb = std.bytes.of_str("ClippaClippa v2 — Video & Caption Studio")
+            let _ = ClippaNative.webview_open(ub.view_of(), ub.len(), tb.view_of(), tb.len(), 1440u32, 880u32)
+        }
+
+        // Pre-allocated API receive buffers (zero per-request heap churn!)
+        let method_buf = Vec.filled<u8>(32u64, 0u8)
+        let path_buf = Vec.filled<u8>(4096u64, 0u8)
+        let body_cap: u64 = 16u64 * 1024u64 * 1024u64
+        let body_buf = Vec.filled<u8>(body_cap, 0u8)
+
+        loop {
+            if !server_only && ClippaNative.webview_is_open() == 0u32 {
+                break
+            }
+
+            let wait_ms: u32 = if state.export_active { 1u32 } else { 20u32 }
+            let req_id: u64 = 0u64
+            let m_len: u64 = 0u64
+            let p_len: u64 = 0u64
+            let b_len: u64 = 0u64
+
+            let has_req = ClippaNative.http_pop_req(
+                wait_ms,
+                mut req_id,
+                mut method_buf.items.slice_mut(0u64, 32u64), 32u64, mut m_len,
+                mut path_buf.items.slice_mut(0u64, 4096u64), 4096u64, mut p_len,
+                mut body_buf.items.slice_mut(0u64, body_cap), body_cap, mut b_len,
+            )
+
+            if has_req != 0u32 {
+                let method = std.text.from_utf8_lossy(method_buf.view_of()[0u64..m_len])
+                let full_path = std.text.from_utf8_lossy(path_buf.view_of()[0u64..p_len])
+                let body = std.text.from_utf8_lossy(body_buf.view_of()[0u64..b_len])
+                handle_api_request(mut state, req_id, method, full_path, body)
+            }
+
+            if state.export_active {
+                step_export_frame(mut state)
+            }
+
+            if state.transcribe_running {
+                poll_transcribe_job(mut state)
+            }
+
+            // Autosave every 60 seconds when project has a saved path and unsaved edits
+            let now_ns = std.perf.now_ns()
+            if state.history.dirty && (now_ns - state.last_autosave_ns) >= 60_000_000_000u64 {
+                if state.project_path is .Some(pp) {
+                    let json = encode_project_pretty(state.project)
+                    if (try std.sys.write_text(pp, json)).is_ok() {
+                        state.history.dirty = false
+                    }
+                }
+                state.last_autosave_ns = now_ns
+            }
+        }
+
+        ClippaNative.export_cancel()
+        ClippaNative.transcribe_cancel()
+        ClippaNative.http_stop()
+        ClippaNative.webview_close()
+        0u8
+    }
+}

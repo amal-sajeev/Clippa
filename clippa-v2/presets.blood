@@ -1,0 +1,256 @@
+namespace clippa
+
+/// Built-in general-purpose studio style presets (clean broadcast, double-outline, on-screen labels, titles, and classic styles).
+pub fn builtin_style_presets() -> Vec<StylePreset> {
+    let list: Vec<StylePreset> = []
+
+    // 1. Clean Broadcast
+    list.push(StylePreset {
+        name: "Clean Broadcast"
+        category: "Studio"
+        style: SubtitleStyle {
+            font_family: "Segoe UI"
+            font_size: 48.0
+            bold: true
+            color: "#FFFFFF"
+            strokes: [
+                Stroke { width: 4.5, color: "#111816", opacity: 1.0, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 2.0, offset_y: 3.0, blur: 5.0, color: "#000000", opacity: 0.78 },
+            ]
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 54.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "fade_in", entry_duration: 120, exit: "fade_out", exit_duration: 120 }
+        }
+    })
+
+    // 2. Double-Outline Cobalt
+    list.push(StylePreset {
+        name: "Double-Outline Cobalt"
+        category: "Speaker"
+        style: SubtitleStyle {
+            font_family: "Arial Rounded MT Bold"
+            font_size: 52.0
+            bold: true
+            color: "#FFFFFF"
+            strokes: [
+                Stroke { width: 9.0, color: "#0A0E14", opacity: 1.0, join: "round" },
+                Stroke { width: 4.8, color: "#2B5B84", opacity: 1.0, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 3.0, offset_y: 4.0, blur: 6.0, color: "#000000", opacity: 0.85 },
+            ]
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 54.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "fade_in", entry_duration: 90, exit: "fade_out", exit_duration: 90 }
+        }
+    })
+
+    // 3. Double-Outline Amber
+    list.push(StylePreset {
+        name: "Double-Outline Amber"
+        category: "Speaker"
+        style: SubtitleStyle {
+            font_family: "Arial Rounded MT Bold"
+            font_size: 52.0
+            bold: true
+            color: "#FFFFFF"
+            strokes: [
+                Stroke { width: 9.0, color: "#0A0E14", opacity: 1.0, join: "round" },
+                Stroke { width: 4.8, color: "#B8860B", opacity: 1.0, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 3.0, offset_y: 4.0, blur: 6.0, color: "#000000", opacity: 0.85 },
+            ]
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 54.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "fade_in", entry_duration: 90, exit: "fade_out", exit_duration: 90 }
+        }
+    })
+
+    // 4. Double-Outline Mint
+    list.push(StylePreset {
+        name: "Double-Outline Mint"
+        category: "Speaker"
+        style: SubtitleStyle {
+            font_family: "Arial Rounded MT Bold"
+            font_size: 52.0
+            bold: true
+            color: "#FFFFFF"
+            strokes: [
+                Stroke { width: 9.0, color: "#0A0E14", opacity: 1.0, join: "round" },
+                Stroke { width: 4.8, color: "#1D6F58", opacity: 1.0, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 3.0, offset_y: 4.0, blur: 6.0, color: "#000000", opacity: 0.85 },
+            ]
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 54.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "fade_in", entry_duration: 90, exit: "fade_out", exit_duration: 90 }
+        }
+    })
+
+    // 5. Condensed On-Screen Label
+    list.push(StylePreset {
+        name: "Condensed On-Screen Label"
+        category: "Callout"
+        style: SubtitleStyle {
+            font_family: "Arial Rounded MT Bold"
+            font_size: 44.0
+            bold: true
+            color: "#FFE885"
+            scale_x: 84.0
+            strokes: [
+                Stroke { width: 7.0, color: "#000000", opacity: 1.0, join: "round" },
+                Stroke { width: 3.2, color: "#4A3208", opacity: 0.95, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 2.0, offset_y: 2.0, blur: 5.0, color: "#000000", opacity: 0.85 },
+            ]
+            position: Position { alignment: "center", vertical: "middle", margin_vertical: 40.0, avoid_avatar_zone: false }
+        }
+    })
+
+    // 6. Top Editorial Note
+    list.push(StylePreset {
+        name: "Top Editorial Note"
+        category: "Callout"
+        style: SubtitleStyle {
+            font_family: "Segoe UI"
+            font_size: 36.0
+            bold: true
+            italic: true
+            color: "#EAF4F1"
+            strokes: [
+                Stroke { width: 5.5, color: "#111816", opacity: 1.0, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 2.0, offset_y: 2.0, blur: 4.0, color: "#000000", opacity: 0.72 },
+            ]
+            position: Position { alignment: "center", vertical: "top", margin_vertical: 34.0, avoid_avatar_zone: false }
+        }
+    })
+
+    // 7. Minimal Pill Backdrop
+    list.push(StylePreset {
+        name: "Minimal Pill Backdrop"
+        category: "Classic"
+        style: SubtitleStyle {
+            font_family: "Segoe UI"
+            font_size: 40.0
+            bold: false
+            color: "#FFFFFF"
+            opacity: 0.96
+            letter_spacing: 0.4
+            strokes: []
+            shadows: [
+                Shadow { offset_x: 0.0, offset_y: 0.0, blur: 8.0, color: "#000000", opacity: 0.75 },
+            ]
+            background_box: BackgroundBox {
+                enabled: true
+                color: "#111816"
+                opacity: 0.72
+                padding_h: 18.0
+                padding_v: 8.0
+                border_radius: 6.0
+            }
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 44.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "fade_in", entry_duration: 240, exit: "fade_out", exit_duration: 240 }
+        }
+    })
+
+    // 8. Bold Impact Pop
+    list.push(StylePreset {
+        name: "Bold Impact Pop"
+        category: "Motion"
+        style: SubtitleStyle {
+            font_family: "Impact"
+            font_size: 58.0
+            bold: false
+            color: "#FFF176"
+            letter_spacing: 1.0
+            strokes: [
+                Stroke { width: 5.5, color: "#111816", opacity: 1.0, join: "miter" },
+            ]
+            shadows: [
+                Shadow { offset_x: 4.0, offset_y: 4.0, blur: 2.0, color: "#000000", opacity: 1.0 },
+            ]
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 52.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "scale_up", entry_duration: 220, exit: "fade_out", exit_duration: 180 }
+        }
+    })
+
+    // 9. Karaoke Sweep
+    list.push(StylePreset {
+        name: "Karaoke Sweep"
+        category: "Motion"
+        style: SubtitleStyle {
+            font_family: "Segoe UI"
+            font_size: 48.0
+            bold: true
+            color: "#FFFFFF"
+            secondary_color: "#B5EAD7"
+            strokes: [
+                Stroke { width: 5.5, color: "#111816", opacity: 1.0, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 2.0, offset_y: 3.0, blur: 5.0, color: "#000000", opacity: 0.85 },
+            ]
+            position: Position { alignment: "center", vertical: "bottom", margin_vertical: 50.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "karaoke", entry_duration: 200, exit: "fade_out", exit_duration: 160 }
+        }
+    })
+
+    // 10. Cinema Serif Title
+    list.push(StylePreset {
+        name: "Cinema Serif Title"
+        category: "Title"
+        style: SubtitleStyle {
+            font_family: "Georgia"
+            font_size: 62.0
+            bold: true
+            color: "#FFFFFF"
+            strokes: [
+                Stroke { width: 5.0, color: "#111816", opacity: 0.9, join: "round" },
+            ]
+            shadows: [
+                Shadow { offset_x: 0.0, offset_y: 4.0, blur: 12.0, color: "#000000", opacity: 0.92 },
+            ]
+            position: Position { alignment: "center", vertical: "middle", margin_vertical: 0.0, avoid_avatar_zone: false }
+            transition: TransitionConfig { entry: "fade_in", entry_duration: 360, exit: "fade_out", exit_duration: 360 }
+        }
+    })
+
+    move list
+}
+
+/// Builds a clean, general-purpose Sony Vegas–style starter project with multi-role tracks and 3 speaker profiles.
+pub fn new_starter_project() -> ProjectData {
+    let presets = builtin_style_presets()
+    let st_cobalt = presets[1].style.clone()
+    let st_amber = presets[2].style.clone()
+    let st_mint = presets[3].style.clone()
+    let st_label = presets[4].style.clone()
+    let st_def = default_subtitle_style()
+
+    let speakers: Vec<Speaker> = [
+        Speaker { id: "spk_1", name: "Speaker 1", badge_color: "#2B5B84", style: st_cobalt.clone() },
+        Speaker { id: "spk_2", name: "Speaker 2", badge_color: "#B8860B", style: st_amber },
+        Speaker { id: "spk_3", name: "Speaker 3", badge_color: "#1D6F58", style: st_mint },
+    ]
+
+    let tracks: Vec<Track> = [
+        Track { id: "trk_s1", name: "Titles & Captions", kind: "subtitle", role: "dialogue", style: st_cobalt },
+        Track { id: "trk_s2", name: "On-Screen Labels", kind: "subtitle", role: "sign_tl", style: st_label },
+        Track { id: "trk_v2", name: "Video Overlay (PiP)", kind: "overlay", role: "pip", style: st_def.clone() },
+        Track { id: "trk_v1", name: "Main Video", kind: "video", role: "main_video", style: st_def.clone() },
+        Track { id: "trk_fx", name: "Color & FX Bus", kind: "fx", role: "fx", style: st_def.clone() },
+        Track { id: "trk_a1", name: "Main Audio", kind: "audio", role: "bgm", gain_db: 0.0, auto_duck: false, duck_amount_db: -12.0, style: st_def.clone() },
+        Track { id: "trk_a2", name: "Music & SFX", kind: "audio", role: "sfx", gain_db: -6.0, auto_duck: true, duck_amount_db: -12.0, style: st_def.clone() },
+    ]
+
+    ProjectData {
+        version: "2.0"
+        title: "Untitled Project"
+        speakers: move speakers
+        tracks: move tracks
+        default_style: move st_def
+    }
+}

@@ -1,0 +1,884 @@
+namespace clippa
+
+/// Single session activity entry shown inside the Inspector's Log tab.
+@derive(std.Json, Eq, Show)
+pub struct ActivityLogItem {
+    pub time_str: str = "00:00.000"
+    pub tone: str = "info"
+    pub title: str = ""
+    pub detail: str = ""
+}
+
+/// Summary of an undo history item for the Inspector Log tab.
+@derive(std.Json, Eq, Show)
+pub struct UndoItemInfo {
+    pub label: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExportStatusDto {
+    pub active: bool = false
+    pub cur_frame: u64 = 0u64
+    pub total_frames: u64 = 0u64
+    pub progress: f64 = 0.0
+    pub out_path: str = ""
+    pub last_message: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TranscribeStatusDto {
+    pub running: bool = false
+    pub status: str = "Ready"
+    pub last_added: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatePayload {
+    pub project: ProjectData = ProjectData {}
+    pub presets: Vec<StylePreset> = []
+    pub system_fonts: Vec<str> = []
+    pub can_undo: bool = false
+    pub can_redo: bool = false
+    pub undo_label: str = ""
+    pub redo_label: str = ""
+    pub undo_items: Vec<UndoItemInfo> = []
+    pub project_path: Option<str> = .None
+    pub activity_log: Vec<ActivityLogItem> = []
+    pub render_opts: RenderOptions = RenderOptions {}
+    pub export_status: ExportStatusDto = ExportStatusDto {}
+    pub transcribe_status: TranscribeStatusDto = TranscribeStatusDto {}
+    pub overlapping_ids: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncProjectReq {
+    pub label: str = "Edit"
+    pub record_history: bool = true
+    pub project: ProjectData = ProjectData {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OpenMediaReq {
+    pub kind: str = "video"
+    pub path: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SplitReq {
+    pub playhead_ms: i64 = 0
+    pub selected_sub_id: Option<str> = .None
+    pub selected_clip_id: Option<str> = .None
+    pub active_track_id: str = "trk_s1"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SplitResp {
+    pub ok: bool = false
+    pub new_sub_id: Option<str> = .None
+    pub new_clip_id: Option<str> = .None
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SnapSpeechReq {
+    pub sub_id: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApplyPresetReq {
+    pub preset_idx: u64 = 0u64
+    pub target: str = "selected"
+    pub selected_sub_id: Option<str> = .None
+    pub active_track_id: str = "trk_s1"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExportStartReq {
+    pub render_opts: RenderOptions = RenderOptions {}
+    pub out_path: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TranscribeStartReq {
+    pub lang: str = ""
+    pub translate: bool = false
+    pub device: str = "0"
+    pub batch_size: u32 = 24u32
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SaveFrameReq {
+    pub time_ms: i64 = 0
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct ThemeReq {
+    pub dark: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EditActionReq {
+    pub action: str = ""
+    pub sub_id: str = ""
+    pub clip_id: str = ""
+    pub track_id: str = "trk_s1"
+    pub asset_id: str = ""
+    pub at_ms: i64 = 0
+    pub dur_ms: i64 = 2000
+    pub is_sub: bool = true
+    pub is_left: bool = true
+    pub snap: bool = true
+    pub fade_in: bool = true
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WaveformWindowResp {
+    pub asset_id: str = ""
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 0
+    pub ok: bool = false
+    pub peaks: Vec<u8> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SimpleResp {
+    pub ok: bool = false
+    pub message: str = ""
+    pub path: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ErrorResp {
+    pub error: str = ""
+}
+
+/// Complete Blood backend state held in memory across HTTP requests.
+pub struct BackendState {
+    pub project: ProjectData = ProjectData {}
+    pub history: HistoryStack = HistoryStack.new()
+    pub presets: Vec<StylePreset> = []
+    pub system_fonts: Vec<str> = []
+    pub render_opts: RenderOptions = RenderOptions {}
+    pub project_path: Option<str> = .None
+    pub activity_log: Vec<ActivityLogItem> = []
+    pub seq: u64 = 100u64
+    pub last_autosave_ns: u64 = 0u64
+
+    // Incremental FFmpeg export session
+    pub export_active: bool = false
+    pub export_start_ms: i64 = 0
+    pub export_fps: u32 = 30u32
+    pub export_cur_frame: u64 = 0u64
+    pub export_total_frames: u64 = 0u64
+    pub export_progress: f64 = 0.0
+    pub export_out_path: str = ""
+    pub export_last_msg: str = ""
+    pub export_buf: Vec<u8> = []
+
+    // Async Whisper transcription
+    pub transcribe_running: bool = false
+    pub transcribe_status: str = "Ready"
+    pub transcribe_last_added: u64 = 0u64
+    pub transcribe_track_id: str = "trk_s1"
+}
+
+pub fn push_log(mut s: BackendState, tone: str, title: str, detail: str, at_ms: i64) {
+    if s.activity_log.len() >= 100u64 {
+        let keep: Vec<ActivityLogItem> = []
+        for i in 1..s.activity_log.len() {
+            keep.push(s.activity_log[i].clone())
+        }
+        s.activity_log = move keep
+    }
+    s.activity_log.push(ActivityLogItem {
+        time_str: fmt_time_ms(at_ms)
+        tone: tone.clone()
+        title: title.clone()
+        detail: detail.clone()
+    })
+}
+
+pub fn sync_media_allowlist(s: BackendState) needs { ClippaNative } {
+    for ast in s.project.assets {
+        if !ast.path.is_empty() {
+            register_http_media(ast.id, ast.path)
+        }
+    }
+}
+
+pub fn build_state_payload(s: BackendState) -> StatePayload {
+    let undo_list: Vec<UndoItemInfo> = []
+    let n = s.history.undo_items.len()
+    let start_i = if n > 20u64 { n - 20u64 } else { 0u64 }
+    let i = n
+    while i > start_i {
+        i -= 1u64
+        undo_list.push(UndoItemInfo { label: s.history.undo_items[i].label.clone() })
+    }
+    let undo_lbl = if n > 0u64 { s.history.undo_items[n - 1u64].label.clone() } else { "" }
+    let rn = s.history.redo_items.len()
+    let redo_lbl = if rn > 0u64 { s.history.redo_items[rn - 1u64].label.clone() } else { "" }
+
+    StatePayload {
+        project: s.project.clone()
+        presets: s.presets.clone()
+        system_fonts: s.system_fonts.clone()
+        can_undo: n > 0u64
+        can_redo: rn > 0u64
+        undo_label: undo_lbl
+        redo_label: redo_lbl
+        undo_items: move undo_list
+        project_path: s.project_path.clone()
+        activity_log: s.activity_log.clone()
+        render_opts: s.render_opts.clone()
+        export_status: ExportStatusDto {
+            active: s.export_active
+            cur_frame: s.export_cur_frame
+            total_frames: s.export_total_frames
+            progress: s.export_progress
+            out_path: s.export_out_path.clone()
+            last_message: s.export_last_msg.clone()
+        }
+        transcribe_status: TranscribeStatusDto {
+            running: s.transcribe_running
+            status: s.transcribe_status.clone()
+            last_added: s.transcribe_last_added
+        }
+        overlapping_ids: detect_overlapping_sub_ids(s.project)
+    }
+}
+
+pub fn load_media_into_backend(mut s: BackendState, path: str, kind_hint: str) -> bool needs { ClippaNative } {
+    let pb = std.bytes.of_str(path)
+    let info = NativeMediaInfo {}
+    let ok = ClippaNative.probe_media(pb.view_of(), pb.len(), mut info)
+    if ok == 0u32 {
+        push_log(mut s, "err", "Media Open Failed", path, 0)
+        return false
+    }
+    let dur = if info.duration_ms > 0 { info.duration_ms } else { 5000 }
+    let w = if info.width > 0u32 { info.width } else { 1920u32 }
+    let h = if info.height > 0u32 { info.height } else { 1080u32 }
+    let fps = if info.fps_milli > 0u32 { info.fps_milli.to_f64() / 1000.0 } else { 30.0 }
+
+    s.history.record("Add ${kind_hint}", s.project)
+    let aid = register_media_asset(mut s.project, mut s.seq, path, kind_hint, dur, w, h, fps)
+    register_http_media(aid, path)
+    if kind_hint == "video" {
+        s.project.canvas_width = w
+        s.project.canvas_height = h
+        s.project.canvas_fps = fps
+        s.render_opts.width = w
+        s.render_opts.height = h
+        s.render_opts.resolution = "${w}x${h}"
+        s.render_opts.fps = std.num.max(24u32, fps.to_u32())
+    }
+    push_log(mut s, "ok", "Loaded ${kind_hint}", "${w}x${h} @ ${fps.to_i64()}fps · ${fmt_time_ms(dur)}", 0)
+    true
+}
+
+priv fn reply_json(req_id: u64, status: u32, json_body: str) needs { ClippaNative } {
+    let ct = std.bytes.of_str("application/json; charset=utf-8")
+    let bb = std.bytes.of_str(json_body)
+    ClippaNative.http_reply(req_id, status, ct.view_of(), ct.len(), bb.view_of(), bb.len())
+}
+
+priv fn reply_err(req_id: u64, status: u32, msg: str) needs { ClippaNative } {
+    reply_json(req_id, status, std.json.encode(ErrorResp { error: msg.clone() }))
+}
+
+priv fn query_param(full_path: str, key: str) -> Option<str> {
+    let parts = full_path.split("?")
+    if parts.len() < 2u64 { return .None }
+    let pairs = parts[1].split("&")
+    let prefix = "${key}="
+    for pair in pairs {
+        if pair.starts_with(prefix) {
+            let v: view str = pair[prefix.len()..pair.len()]
+            return .Some(v.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn path_without_query(full_path: str) -> str {
+    let parts = full_path.split("?")
+    if parts.len() > 0u64 { parts[0].clone() } else { full_path.clone() }
+}
+
+priv fn find_asset_path_by_id(proj: ProjectData, asset_id: str) -> Option<str> {
+    for ast in proj.assets {
+        if ast.id == asset_id {
+            return .Some(ast.path.clone())
+        }
+    }
+    proj.video_path.clone()
+}
+
+priv fn infer_media_kind(path: str) -> str {
+    let lower = path.lower()
+    if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") || lower.ends_with(".gif") || lower.ends_with(".bmp") {
+        "image"
+    } else if lower.ends_with(".wav") || lower.ends_with(".mp3") || lower.ends_with(".ogg") || lower.ends_with(".flac") || lower.ends_with(".m4a") || lower.ends_with(".opus") {
+        "audio"
+    } else {
+        "video"
+    }
+}
+
+/// Dispatches one HTTP `/api/*` request synchronously against `BackendState`.
+pub fn handle_api_request(
+    mut s: BackendState,
+    req_id: u64,
+    method: str,
+    full_path: str,
+    body: str,
+) needs { std.sys.Fs, ClippaNative } {
+    let route = path_without_query(full_path)
+
+    if method == "GET" && (route == "/api/bootstrap" || route == "/api/state") {
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "POST" && route == "/api/project/sync" {
+        match (try std.json.decode<SyncProjectReq>(body)) {
+            .Ok(req) => {
+                if req.record_history {
+                    s.history.record(req.label, s.project)
+                    push_log(mut s, "info", req.label, "", 0)
+                } else {
+                    s.history.dirty = true
+                }
+                s.project = req.project
+                sync_media_allowlist(s)
+                reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+            },
+            .Err(_) => reply_err(req_id, 400u32, "invalid_project_json"),
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/undo" {
+        if s.history.undo(mut s.project) is .Some(lbl) {
+            sync_media_allowlist(s)
+            push_log(mut s, "info", "Undo", lbl, 0)
+        }
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "POST" && route == "/api/redo" {
+        if s.history.redo(mut s.project) is .Some(lbl) {
+            sync_media_allowlist(s)
+            push_log(mut s, "info", "Redo", lbl, 0)
+        }
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "POST" && route == "/api/log/clear" {
+        s.activity_log.clear()
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/open-media" {
+        let req = (try std.json.decode<OpenMediaReq>(body)).ok() ?? OpenMediaReq {}
+        let target_opt: Option<str> = if req.path is .Some(p) && !p.is_empty() {
+            .Some(p)
+        } else {
+            let fk: u32 = if req.kind == "image" { 4u32 } else if req.kind == "audio" { 5u32 } else { 1u32 }
+            let dlg_title = if req.kind == "image" { "Open Image / Overlay" } else if req.kind == "audio" { "Open Audio / Music / SFX" } else { "Open Video / Media" }
+            pick_open_file(dlg_title, fk)
+        }
+        if target_opt is .Some(path) {
+            let kind = infer_media_kind(path)
+            let ok = load_media_into_backend(mut s, path, kind)
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp {
+                ok: ok
+                message: if ok { "Loaded media" } else { "Could not probe media" }
+                path: path
+                state: build_state_payload(s)
+            }))
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/import-subs" {
+        if pick_open_file("Import Subtitles (SRT / ASS / SSA / VTT)", 2u32) is .Some(path) {
+            if (try std.sys.Fs.read_text(path)).ok() is .Some(raw) {
+                let hint = if path.ends_with(".ass") || path.ends_with(".ssa") { "ass" } else { "srt" }
+                let imported = import_subtitles_from_text(raw, hint, "trk_s1", s.seq)
+                s.seq += imported.len() + 1u64
+                if !imported.is_empty() {
+                    s.history.record("Import subtitles", s.project)
+                    for e in imported { s.project.subtitles.push(e.clone()) }
+                    push_log(mut s, "ok", "Imported Subtitles", "Added ${imported.len()} captions", 0)
+                    reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Imported ${imported.len()}", path: path, state: build_state_payload(s) }))
+                    return
+                }
+            }
+            push_log(mut s, "err", "Import Failed", path, 0)
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Could not parse subtitle file", path: path, state: build_state_payload(s) }))
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/export-subs" {
+        if s.project.subtitles.is_empty() {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "No captions to export", state: build_state_payload(s) }))
+            return
+        }
+        if pick_save_file("Export Subtitles", "subtitles.ass", 2u32) is .Some(path) {
+            let is_ass = path.ends_with(".ass") || path.ends_with(".ssa")
+            let payload = if is_ass { export_ass_string(s.project) } else { export_srt_string(s.project) }
+            if (try std.sys.write_text(path, payload)).is_ok() {
+                push_log(mut s, "ok", "Exported Subtitles", path, 0)
+                reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Exported", path: path, state: build_state_payload(s) }))
+            } else {
+                push_log(mut s, "err", "Subtitle Export Failed", path, 0)
+                reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Write failed", path: path, state: build_state_payload(s) }))
+            }
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/save-project" {
+        let target_opt: Option<str> = if s.project_path is .Some(p) {
+            .Some(p.clone())
+        } else {
+            pick_save_file("Save Project", "project.clippa", 3u32)
+        }
+        if target_opt is .Some(path) {
+            let json = encode_project_pretty(s.project)
+            if (try std.sys.write_text(path, json)).is_ok() {
+                s.project_path = .Some(path.clone())
+                s.history.dirty = false
+                push_log(mut s, "ok", "Project Saved", path, 0)
+                reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Saved", path: path, state: build_state_payload(s) }))
+            } else {
+                push_log(mut s, "err", "Save Failed", path, 0)
+                reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Write failed", path: path, state: build_state_payload(s) }))
+            }
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/load-project" {
+        if pick_open_file("Open Project (.clippa)", 3u32) is .Some(path) {
+            if (try std.sys.Fs.read_text(path)).ok() is .Some(raw) {
+                match decode_project_any(raw) {
+                    .Ok(proj) => {
+                        s.project = move proj
+                        s.history.clear()
+                        s.project_path = .Some(path.clone())
+                        sync_media_allowlist(s)
+                        push_log(mut s, "ok", "Project Loaded", path, 0)
+                        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Loaded", path: path, state: build_state_payload(s) }))
+                        return
+                    },
+                    .Err(e) => {
+                        push_log(mut s, "err", "Project Load Failed", e, 0)
+                        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: e, path: path, state: build_state_payload(s) }))
+                        return
+                    },
+                }
+            }
+        }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/save-frame" {
+        let req = (try std.json.decode<SaveFrameReq>(body)).ok() ?? SaveFrameReq {}
+        if pick_save_file("Save Frame PNG", "frame.png", 6u32) is .Some(path) {
+            let pw = s.project.canvas_width
+            let ph = s.project.canvas_height
+            let buf = Vec.filled<u8>(pw.to_u64() * ph.to_u64() * 4u64, 0u8)
+            let empty_peaks: Vec<u8> = []
+            let ok_c = composite_frame_rgba(s.project, req.time_ms, pw, ph, false, false, "#000000", empty_peaks.view_of(), mut buf.items.slice_mut(0u64, buf.len()))
+            let pb = std.bytes.of_str(path)
+            let ok_s = if ok_c { ClippaNative.save_png(pb.view_of(), pb.len(), buf.view_of(), buf.len(), pw, ph) != 0u32 } else { false }
+            if ok_s { push_log(mut s, "ok", "Frame Saved", path, req.time_ms) }
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok_s, message: if ok_s { "Saved PNG" } else { "Save failed" }, path: path, state: build_state_payload(s) }))
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/action" {
+        let req = (try std.json.decode<EditActionReq>(body)).ok() ?? EditActionReq {}
+        s.history.record("Edit: ${req.action}", s.project)
+        let ok = false
+        if req.action == "add_sub" {
+            let _ = add_subtitle_at(mut s.project, mut s.seq, req.track_id, req.at_ms, req.dur_ms, .None)
+            ok = true
+        } else if req.action == "chain_sub" {
+            ok = chain_next_subtitle(mut s.project, mut s.seq, req.sub_id).is_some()
+        } else if req.action == "merge_sub" {
+            ok = merge_next_subtitle(mut s.project, req.sub_id)
+        } else if req.action == "snap_speech" {
+            let empty_peaks: Vec<u8> = []
+            ok = snap_subtitle_to_speech(mut s.project, req.sub_id, empty_peaks.view_of())
+        } else if req.action == "move_event" {
+            let _ = move_timeline_event(mut s.project, req.is_sub, req.clip_id, req.at_ms, req.snap, req.at_ms, 120)
+            ok = true
+        } else if req.action == "trim_event" {
+            let _ = trim_timeline_event(mut s.project, req.is_sub, req.clip_id, req.is_left, req.at_ms, req.snap, req.at_ms, 120)
+            ok = true
+        } else if req.action == "fade_event" {
+            set_timeline_event_fade(mut s.project, req.is_sub, req.clip_id, req.fade_in, req.dur_ms)
+            ok = true
+        } else if req.action == "switch_pov" {
+            ok = switch_multicam_pov(mut s.project, mut s.seq, req.asset_id, req.at_ms).is_some()
+        } else if req.action == "punch_in" {
+            ok = macro_punch_in_avatar(mut s.project, mut s.seq, req.at_ms, req.dur_ms).is_some()
+        } else if req.action == "three_beat_zoom" {
+            ok = macro_three_beat_zoom(mut s.project, mut s.seq, req.at_ms, req.dur_ms).is_some()
+        } else if req.action == "add_pip" {
+            ok = !macro_add_pip_clip(mut s.project, mut s.seq, req.asset_id, "pip_tr", req.at_ms, req.dur_ms).is_empty()
+        } else if req.action == "add_collab_avatar" {
+            ok = !macro_add_collab_avatar(mut s.project, mut s.seq, req.asset_id, .None, req.at_ms, req.dur_ms).is_empty()
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: req.action, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/split" {
+        let req = (try std.json.decode<SplitReq>(body)).ok() ?? SplitReq {}
+        s.history.record("Split event (S)", s.project)
+        let (ns, nc) = split_vegas_at_cursor(mut s.project, mut s.seq, req.selected_sub_id, req.selected_clip_id, req.active_track_id, req.playhead_ms)
+        let did = ns.is_some() || nc.is_some()
+        if did {
+            push_log(mut s, "info", "Split Event", fmt_time_ms(req.playhead_ms), req.playhead_ms)
+        } else {
+            let _ = s.history.undo(mut s.project)
+        }
+        reply_json(req_id, 200u32, std.json.encode(SplitResp { ok: did, new_sub_id: ns, new_clip_id: nc, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/snap-speech" {
+        let req = (try std.json.decode<SnapSpeechReq>(body)).ok() ?? SnapSpeechReq {}
+        let ok_snap = false
+        if s.project.video_path is .Some(vp) && !vp.is_empty() && !req.sub_id.is_empty() {
+            let sub_start: i64 = 0
+            let sub_end: i64 = 2000
+            for sub in s.project.subtitles {
+                if sub.id == req.sub_id { sub_start = sub.start_ms; sub_end = sub.end_ms; break }
+            }
+            let win_s = std.num.max(0, sub_start - 1500)
+            let win_d = std.num.clamp((sub_end + 1500) - win_s, 1000, 15000)
+            let bins: u64 = 256u64
+            let peaks = Vec.filled<u8>(bins, 0u8)
+            let pb = std.bytes.of_str(vp)
+            if ClippaNative.extract_waveform_window(pb.view_of(), pb.len(), win_s, win_d, mut peaks.items.slice_mut(0u64, bins), bins) != 0u32 {
+                let thresh: u8 = 32u8
+                let best_s = sub_start
+                let best_e = sub_end
+                for i in 0..bins {
+                    let t_ms = win_s + ((i.to_i64() * win_d) / bins.to_i64())
+                    if t_ms >= sub_start - 600 && t_ms <= sub_start + 600 && peaks[i] >= thresh {
+                        best_s = t_ms
+                        break
+                    }
+                }
+                let j = bins
+                while j > 0u64 {
+                    j -= 1u64
+                    let t_ms = win_s + ((j.to_i64() * win_d) / bins.to_i64())
+                    if t_ms >= sub_end - 600 && t_ms <= sub_end + 600 && peaks[j] >= thresh {
+                        best_e = t_ms + 80
+                        break
+                    }
+                }
+                if best_e > best_s + 150 {
+                    s.history.record("Snap to speech", s.project)
+                    for k in 0..s.project.subtitles.len() {
+                        if s.project.subtitles[k].id == req.sub_id {
+                            s.project.subtitles[k].start_ms = best_s
+                            s.project.subtitles[k].end_ms = best_e
+                            ok_snap = true
+                            break
+                        }
+                    }
+                    if ok_snap { push_log(mut s, "ok", "Snapped to Speech", "${fmt_time_ms(best_s)} → ${fmt_time_ms(best_e)}", best_s) }
+                }
+            }
+        }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok_snap, message: if ok_snap { "Snapped" } else { "No speech onset found" }, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/apply-preset" {
+        let req = (try std.json.decode<ApplyPresetReq>(body)).ok() ?? ApplyPresetReq {}
+        if req.preset_idx < s.presets.len() {
+            let pr = s.presets[req.preset_idx].clone()
+            s.history.record("Apply preset: ${pr.name}", s.project)
+            if req.target == "all" {
+                apply_style_all(mut s.project, pr.style)
+            } else if req.target == "track" {
+                let _ = apply_style_to_track(mut s.project, req.active_track_id, pr.style)
+            } else if req.selected_sub_id is .Some(sid) {
+                for i in 0..s.project.subtitles.len() {
+                    if s.project.subtitles[i].id == sid {
+                        if req.target == "speaker" && s.project.subtitles[i].speaker_id is .Some(spid) {
+                            let _ = apply_style_to_speaker(mut s.project, spid, pr.style.clone())
+                            s.project.subtitles[i].style_override = .None
+                        } else {
+                            s.project.subtitles[i].style_override = .Some(pr.style.clone())
+                        }
+                        break
+                    }
+                }
+            }
+            push_log(mut s, "ok", "Preset Applied", pr.name, 0)
+        }
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "GET" && route == "/api/waveform/window" {
+        let asset_id = query_param(full_path, "asset_id") ?? ""
+        let start_s = query_param(full_path, "start_ms") ?? "0"
+        let end_s = query_param(full_path, "end_ms") ?? "10000"
+        let bins_s = query_param(full_path, "bins") ?? "320"
+        let start_ms = (try std.num.parse_i64(start_s)).ok() ?? 0
+        let end_ms = (try std.num.parse_i64(end_s)).ok() ?? (start_ms + 10000)
+        let bins_raw = (try std.num.parse_u64(bins_s)).ok() ?? 320u64
+        let bins = std.num.clamp(bins_raw, 32u64, 1024u64)
+        let dur_ms = std.num.max(200, end_ms - start_ms)
+
+        let peaks = Vec.filled<u8>(bins, 0u8)
+        let ok = false
+        if find_asset_path_by_id(s.project, asset_id) is .Some(fp) && !fp.is_empty() {
+            let pb = std.bytes.of_str(fp)
+            ok = ClippaNative.extract_waveform_window(pb.view_of(), pb.len(), start_ms, dur_ms, mut peaks.items.slice_mut(0u64, bins), bins) != 0u32
+        }
+        reply_json(req_id, 200u32, std.json.encode(WaveformWindowResp {
+            asset_id: asset_id
+            start_ms: start_ms
+            end_ms: start_ms + dur_ms
+            ok: ok
+            peaks: move peaks
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/export/start" {
+        if s.export_active {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Export already running", state: build_state_payload(s) }))
+            return
+        }
+        let req = (try std.json.decode<ExportStartReq>(body)).ok() ?? ExportStartReq {}
+        s.render_opts = req.render_opts
+        let def_name = if s.render_opts.subs_only_transparent { "captions_alpha.mov" } else { "export${s.render_opts.container}" }
+        let out_opt: Option<str> = if req.out_path is .Some(p) && !p.is_empty() {
+            .Some(p)
+        } else {
+            pick_save_file("Render Video Output", def_name, 7u32)
+        }
+        let .Some(out_path) = out_opt else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+            return
+        }
+        let fps = if s.render_opts.use_source_fps { std.num.max(24u32, s.project.canvas_fps.to_u32()) } else { std.num.clamp(s.render_opts.fps, 24u32, 120u32) }
+        let start_ms = if s.render_opts.range_only { std.num.max(0, s.render_opts.in_ms) } else { 0 }
+        let end_ms = if s.render_opts.range_only && s.render_opts.out_ms > start_ms {
+            std.num.min(s.project.duration_ms, s.render_opts.out_ms)
+        } else {
+            s.project.duration_ms
+        }
+        let dur_ms = std.num.max(500, end_ms - start_ms)
+        let total_frames = std.num.max(1u64, ((dur_ms * fps.to_i64()) / 1000).to_u64())
+        let audio_src = s.project.video_path ?? ""
+
+        ClippaNative.set_decode_fps(fps)
+        let ob = std.bytes.of_str(out_path)
+        let ab = std.bytes.of_str(audio_src)
+        let vcb = std.bytes.of_str(s.render_opts.codec)
+        let prb = std.bytes.of_str(s.render_opts.preset)
+        let acb = std.bytes.of_str(s.render_opts.audio_codec)
+        let abr = std.bytes.of_str(s.render_opts.audio_bitrate)
+
+        let started = ClippaNative.export_begin(
+            ob.view_of(), ob.len(),
+            ab.view_of(), ab.len(),
+            s.render_opts.width, s.render_opts.height, fps,
+            vcb.view_of(), vcb.len(),
+            s.render_opts.crf,
+            prb.view_of(), prb.len(),
+            acb.view_of(), acb.len(),
+            abr.view_of(), abr.len(),
+            if s.render_opts.subs_only_transparent { 1u32 } else { 0u32 },
+            if s.project.audio_master.normalize_lufs { 1u32 } else { 0u32 },
+            if s.project.audio_master.scream_compressor { 1u32 } else { 0u32 },
+            start_ms, dur_ms,
+        )
+        if started == 0u32 {
+            push_log(mut s, "err", "Export Failed", "Could not start FFmpeg", start_ms)
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Could not start FFmpeg", state: build_state_payload(s) }))
+            return
+        }
+        let buf_sz = s.render_opts.width.to_u64() * s.render_opts.height.to_u64() * 4u64
+        s.export_active = true
+        s.export_start_ms = start_ms
+        s.export_fps = fps
+        s.export_cur_frame = 0u64
+        s.export_total_frames = total_frames
+        s.export_progress = 0.0
+        s.export_out_path = out_path.clone()
+        s.export_last_msg = "Rendering ${total_frames} frames..."
+        s.export_buf = Vec.filled<u8>(buf_sz, 0u8)
+        push_log(mut s, "info", "Render Started", "${s.render_opts.width}x${s.render_opts.height} @ ${fps}fps (${fmt_time_ms(dur_ms)})", start_ms)
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Started", path: out_path, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "GET" && route == "/api/export/status" {
+        reply_json(req_id, 200u32, std.json.encode(ExportStatusDto {
+            active: s.export_active
+            cur_frame: s.export_cur_frame
+            total_frames: s.export_total_frames
+            progress: s.export_progress
+            out_path: s.export_out_path.clone()
+            last_message: s.export_last_msg.clone()
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/export/cancel" {
+        ClippaNative.export_cancel()
+        s.export_active = false
+        s.export_last_msg = "Cancelled"
+        push_log(mut s, "info", "Render Cancelled", "", 0)
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "POST" && route == "/api/transcribe/start" {
+        let .Some(vp) = s.project.video_path else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Open a video first", state: build_state_payload(s) }))
+            return
+        }
+        let req = (try std.json.decode<TranscribeStartReq>(body)).ok() ?? TranscribeStartReq {}
+        let task = if req.translate { "translate" } else { "transcribe" }
+        let vb = std.bytes.of_str(vp)
+        let lb = std.bytes.of_str(req.lang)
+        let tb = std.bytes.of_str(task)
+        let db = std.bytes.of_str(req.device)
+        if ClippaNative.transcribe_start(vb.view_of(), vb.len(), lb.view_of(), lb.len(), tb.view_of(), tb.len(), db.view_of(), db.len(), req.batch_size) != 0u32 {
+            s.transcribe_running = true
+            s.transcribe_status = "Transcribing audio..."
+            push_log(mut s, "info", "Whisper AI Started", vp, 0)
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Started", state: build_state_payload(s) }))
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Already running", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "GET" && route == "/api/transcribe/status" {
+        reply_json(req_id, 200u32, std.json.encode(TranscribeStatusDto {
+            running: s.transcribe_running
+            status: s.transcribe_status.clone()
+            last_added: s.transcribe_last_added
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/transcribe/cancel" {
+        ClippaNative.transcribe_cancel()
+        s.transcribe_running = false
+        s.transcribe_status = "Cancelled"
+        reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
+        return
+    }
+
+    if method == "POST" && route == "/api/window/theme" {
+        let req = (try std.json.decode<ThemeReq>(body)).ok() ?? ThemeReq {}
+        ClippaNative.webview_set_dark(if req.dark { 1u32 } else { 0u32 })
+        reply_json(req_id, 200u32, "{\"ok\":true}")
+        return
+    }
+
+    reply_err(req_id, 404u32, "unknown_endpoint")
+}
+
+/// Steps one frame of an active FFmpeg render session (called from main loop).
+pub fn step_export_frame(mut s: BackendState) needs { ClippaNative } {
+    if !s.export_active { return }
+    let t_ms = s.export_start_ms + ((s.export_cur_frame.to_i64() * 1000) / s.export_fps.to_i64())
+    let empty_peaks: Vec<u8> = []
+    let ok_c = composite_frame_rgba(
+        s.project, t_ms,
+        s.render_opts.width, s.render_opts.height,
+        s.render_opts.render_mode == "subtitles_only",
+        s.render_opts.subs_only_transparent,
+        s.render_opts.subs_only_bg_color,
+        empty_peaks.view_of(),
+        mut s.export_buf.items.slice_mut(0u64, s.export_buf.len()),
+    )
+    let ok_w = if ok_c {
+        ClippaNative.export_write_frame(s.export_buf.view_of(), s.export_buf.len()) != 0u32
+    } else {
+        false
+    }
+    if !ok_w {
+        ClippaNative.export_cancel()
+        s.export_active = false
+        s.export_last_msg = "Failed at frame ${s.export_cur_frame}"
+        push_log(mut s, "err", "Render Failed", s.export_last_msg.clone(), t_ms)
+        return
+    }
+    s.export_cur_frame += 1u64
+    s.export_progress = std.f64.clamp(s.export_cur_frame.to_f64() / std.f64.max(s.export_total_frames.to_f64(), 1.0), 0.0, 1.0)
+    if s.export_cur_frame >= s.export_total_frames {
+        let fin = ClippaNative.export_finish()
+        s.export_active = false
+        s.export_progress = 1.0
+        if fin != 0u32 {
+            s.export_last_msg = "Complete: ${s.export_out_path}"
+            push_log(mut s, "ok", "Render Complete", s.export_out_path.clone(), t_ms)
+        } else {
+            s.export_last_msg = "FFmpeg exited non-zero"
+            push_log(mut s, "err", "Render Failed", "FFmpeg exited non-zero", t_ms)
+        }
+    }
+}
+
+/// Polls async Whisper transcription output (called from main loop).
+pub fn poll_transcribe_job(mut s: BackendState) needs { ClippaNative } {
+    if !s.transcribe_running { return }
+    let cap: u64 = 524288u64
+    let tbuf = Vec.filled<u8>(cap, 0u8)
+    let wrote: u64 = 0u64
+    let st = ClippaNative.transcribe_poll(mut tbuf.items.slice_mut(0u64, cap), cap, mut wrote)
+    if st == 2u32 {
+        s.transcribe_running = false
+        let raw = std.text.from_utf8_lossy(tbuf.view_of()[0u64..wrote])
+        let subs = parse_whisper_chunks_json(raw, s.transcribe_track_id, s.seq)
+        s.seq += subs.len() + 1u64
+        s.transcribe_last_added = subs.len()
+        s.history.record("Whisper Auto-Transcribe", s.project)
+        for e in subs { s.project.subtitles.push(e.clone()) }
+        s.transcribe_status = "Added ${subs.len()} captions"
+        push_log(mut s, "ok", "Whisper Complete", s.transcribe_status.clone(), 0)
+    } else if st == 3u32 {
+        s.transcribe_running = false
+        s.transcribe_status = std.text.from_utf8_lossy(tbuf.view_of()[0u64..wrote])
+        push_log(mut s, "err", "Whisper Error", s.transcribe_status.clone(), 0)
+    }
+}

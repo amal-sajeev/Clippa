@@ -1,0 +1,19 @@
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Cloned UI reference demo
+demo-html-in-canvas-bot-dashboard/
+
+# ClippaClippa v2 build artifacts
+clippa-v2/*.exe
+clippa-v2/*.pdb
+clippa-v2/*.obj
+clippa-v2/*.lib
+clippa-v2/*.exp
+clippa-v2/WebView2Loader.dll
+clippa-v2/.blood/
+clippa-v2/target/
+clippa-v2/build/
+clippa-v2/tmp/

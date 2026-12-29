@@ -65,8 +65,8 @@ html[data-theme="light"] {
   --mint-deep: #176350;
   --mint-ink: #0F352B;
   --mint-soft: rgba(23, 99, 80, 0.12);
-  --accent: #DC3E2E;
-  --accent-hover: #C63425;
+  --accent: #C83526;
+  --accent-hover: #AE2B1E;
   --accent-soft: rgba(220, 62, 46, 0.12);
   --ok: #176350;
   --warn: #A06706;
@@ -347,10 +347,13 @@ html[data-theme="amoled"] .btn.primary {
   color: var(--mint-ink);
 }
 .btn.primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: #125242;
+  border-color: #125242;
   color: #FFFFFF;
 }
 html[data-theme="amoled"] .btn.primary:hover:not(:disabled) {
+  background: #C9F2E3;
+  border-color: #C9F2E3;
   color: var(--mint-ink);
 }
 
@@ -722,9 +725,7 @@ html[data-theme="amoled"] .btn.primary:hover:not(:disabled) {
   max-height: 100%;
   width: 100%;
   background: #000000;
-  border-radius: 4px;
   overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 .stage-video {
@@ -826,8 +827,7 @@ html[data-theme="amoled"] .btn.primary:hover:not(:disabled) {
   width: 84px;
   padding: 3px 4px;
   background: var(--bg-well);
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 2px;
 }
 
 .vu-row {

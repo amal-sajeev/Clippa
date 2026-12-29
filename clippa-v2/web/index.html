@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClippaClippa v2 — Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23176350'/%3E%3Cpath d='M9 7.5l8 4.5-8 4.5z' fill='%23B5EAD7'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./app.css?v=2" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="14" rx="2" />
+            <path d="M10 9.5l5 2.5-5 2.5z" fill="currentColor" stroke="none" />
+          </svg>
+        </div>
+        <span class="brand-name">Clippa</span>
+        <span class="brand-ver">v2</span>
+      </div>
+
+      <div class="bar-group">
+        <button id="btn-open-media" class="btn primary" title="Open video, audio, or image">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          Open Media
+        </button>
+        <button id="btn-import-subs" class="btn" title="Import SRT, ASS, SSA, or VTT subtitles">Import Subs</button>
+        <button id="btn-whisper" class="btn" title="Auto-transcribe audio with Whisper AI">Whisper AI</button>
+        <button id="btn-export-subs" class="btn" title="Export ASS or SRT subtitles">Export Subs</button>
+        <button id="btn-save" class="btn" title="Save project (Ctrl+S)">Save</button>
+        <button id="btn-load" class="btn" title="Open .clippa project">Open</button>
+      </div>
+
+      <div id="status-line" class="status-pill" aria-live="polite">Ready</div>
+
+      <div class="bar-group">
+        <button id="btn-undo" class="btn icon-only" title="Undo (Ctrl+Z)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+        </button>
+        <button id="btn-redo" class="btn icon-only" title="Redo (Ctrl+Y)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+        </button>
+        <button id="btn-toggle-left" class="btn active">Captions</button>
+        <button id="btn-toggle-right" class="btn active">Inspector</button>
+        <button id="btn-open-log" class="btn">Log (<span id="log-count">0</span>)</button>
+        <button id="btn-theme" class="btn" title="Switch Light / AMOLED Dark">Light</button>
+        <button id="btn-cmd" class="btn" title="Command Palette (Ctrl+K)">Ctrl+K</button>
+        <button id="btn-render" class="btn danger-solid">Render</button>
+      </div>
+    </header>
+
+    <!-- Middle Workspace -->
+    <main class="workspace">
+      <!-- Left Dock: Captions, Media Bin, Speakers -->
+      <aside id="dock-left" class="panel dock-left">
+        <div class="panel-header">
+          <span class="panel-title">Library</span>
+          <span id="left-meta" class="panel-meta mono">0 items</span>
+        </div>
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn active" data-left-tab="captions">Captions</button>
+          <button class="tab-btn" data-left-tab="media">Media</button>
+          <button class="tab-btn" data-left-tab="speakers">Speakers</button>
+        </div>
+        <div id="left-body" class="panel-body"></div>
+        <div class="inline-editor">
+          <label for="sub-text-editor">
+            <span>Selected Caption</span>
+            <span id="sub-editor-tc" class="mono ctrl-val">--:--.--</span>
+          </label>
+          <textarea id="sub-text-editor" class="text-area" placeholder="Select or add a caption to edit text..."></textarea>
+          <div class="action-strip">
+            <button id="btn-sub-scream" class="btn compact" title="Toggle kinetic emphasis pop/shake">Emphasis</button>
+            <button id="btn-sub-snap" class="btn compact" title="Snap boundaries to speech waveform">Audio Snap</button>
+            <button id="btn-sub-chain" class="btn compact" title="Chain next caption (Ctrl+Enter)">Chain</button>
+            <button id="btn-sub-dup" class="btn compact" title="Duplicate (Ctrl+D)">Dup</button>
+            <button id="btn-sub-merge" class="btn compact" title="Merge with next">Merge</button>
+            <button id="btn-sub-del" class="btn compact" title="Delete selected (Del)">Delete</button>
+          </div>
+        </div>
+      </aside>
+
+      <div id="split-left" class="splitter-x" role="separator" aria-orientation="vertical"></div>
+
+      <!-- Center Video Preview Stage -->
+      <section class="panel viewer-panel">
+        <div class="stage-toolbar">
+          <button id="btn-safe-guides" class="btn compact">Safe Guides</button>
+          <button id="btn-snap-zoom" class="btn compact" title="Toggle 2.25x snap zoom (Z)">Snap Zoom (Z)</button>
+          <button id="btn-stage-split" class="btn compact" title="Split event at playhead (S)">Split (S)</button>
+          <button id="btn-save-frame" class="btn compact" title="Save current frame as PNG">Snapshot</button>
+          <span style="flex:1"></span>
+          <span id="stage-res" class="panel-meta mono">1920×1080 · 60 fps</span>
+        </div>
+
+        <div id="stage-wrap" class="stage-wrap">
+          <div id="stage-frame" class="stage-frame">
+            <video id="main-video" class="stage-video" playsinline preload="auto" crossorigin="anonymous"></video>
+            <canvas id="overlay-canvas" class="stage-overlay-canvas"></canvas>
+            <div id="stage-gizmo" class="stage-gizmo-layer"></div>
+            <div id="stage-empty" class="stage-empty">
+              <div class="stage-empty-inner">
+                <div class="stage-empty-title">Open Media or Start a Caption</div>
+                <div class="stage-empty-copy">Stream 1080p60 and 4K files directly with hardware decoding, or drop a video onto the stage.</div>
+                <div class="stage-empty-actions">
+                  <button id="btn-empty-open" class="btn primary">Open Media</button>
+                  <button id="btn-empty-sub" class="btn">+ Caption</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="transport">
+          <button id="btn-prev-frame" class="btn icon-only" title="Previous frame (,)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button id="btn-play" class="btn danger-solid" style="min-width:74px" title="Play / Pause (Space)">Play</button>
+          <button id="btn-next-frame" class="btn icon-only" title="Next frame (.)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+
+          <div class="timecode-readout">
+            <span id="tc-now">00:00.000</span>
+            <span class="timecode-total"> / <span id="tc-dur">01:00.000</span></span>
+          </div>
+
+          <span id="loop-badge" class="badge" hidden>Loop</span>
+          <span style="flex:1"></span>
+
+          <button id="btn-speed" class="btn compact mono" title="Cycle playback speed">1.0×</button>
+          <div class="vu-meter" aria-label="Audio level meter">
+            <div id="vu-l" class="vu-row"></div>
+            <div id="vu-r" class="vu-row"></div>
+          </div>
+          <div class="ctrl-inline" style="width:104px">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-dim);flex-shrink:0"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+            <input id="vol-slider" type="range" min="0" max="1.5" step="0.05" value="1" aria-label="Volume" />
+          </div>
+        </div>
+      </section>
+
+      <div id="split-right" class="splitter-x" role="separator" aria-orientation="vertical"></div>
+
+      <!-- Right Inspector Dock (includes dedicated Log tab) -->
+      <aside id="dock-right" class="panel dock-right">
+        <div class="panel-header">
+          <span class="panel-title">Inspector</span>
+          <span id="insp-meta" class="panel-meta">Text Style</span>
+        </div>
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn active" data-insp-tab="text">Text</button>
+          <button class="tab-btn" data-insp-tab="crop">Pan/Crop</button>
+          <button class="tab-btn" data-insp-tab="fx">FX</button>
+          <button class="tab-btn" data-insp-tab="audio">Audio</button>
+          <button class="tab-btn" data-insp-tab="log">Log</button>
+        </div>
+        <div id="insp-body" class="panel-body"></div>
+      </aside>
+    </main>
+
+    <div id="split-tl" class="splitter-y" role="separator" aria-orientation="horizontal"></div>
+
+    <!-- Bottom Sony Vegas Multi-Track Timeline -->
+    <section id="timeline-panel" class="timeline-panel">
+      <div class="tl-toolbar">
+        <button id="btn-tl-split" class="btn compact" title="Split event at cursor (S)">Split (S)</button>
+        <button id="btn-tl-snap" class="btn compact active" title="Toggle magnetic snap (F8)">Snap F8</button>
+        <button id="btn-tl-marker" class="btn compact" title="Add marker (M)">Marker (M)</button>
+        <button id="btn-tl-in" class="btn compact" title="Set loop start (I)">In (I)</button>
+        <button id="btn-tl-out" class="btn compact" title="Set loop end (O)">Out (O)</button>
+        <button id="btn-tl-loop" class="btn compact" title="Toggle loop playback (Q)">Loop</button>
+        <span style="flex:1"></span>
+        <span id="tl-zoom-lbl" class="panel-meta mono" style="margin-right:4px">Fit</span>
+        <button id="btn-tl-30s" class="btn compact" title="Zoom to 30 second window">30s</button>
+        <button id="btn-tl-2m" class="btn compact" title="Zoom to 2 minute window">2m</button>
+        <button id="btn-tl-out-zoom" class="btn compact icon-only" title="Zoom out">-</button>
+        <button id="btn-tl-in-zoom" class="btn compact icon-only" title="Zoom in">+</button>
+        <button id="btn-tl-fit" class="btn compact" title="Fit whole project">Fit</button>
+      </div>
+
+      <div class="tl-body">
+        <div class="tl-headers">
+          <div class="tl-ruler-corner">
+            <span>Tracks</span>
+            <button id="btn-add-track" class="btn compact" style="height:19px;padding:0 5px;font-size:10px">+ Track</button>
+          </div>
+          <div id="tl-header-list" class="tl-header-list"></div>
+        </div>
+
+        <div id="tl-viewport" class="tl-viewport">
+          <div id="tl-ruler-wrap" class="tl-ruler-wrap">
+            <canvas id="tl-ruler-canvas" class="tl-ruler-canvas"></canvas>
+            <div id="tl-loop-ruler" class="tl-loop-band"></div>
+          </div>
+          <div id="tl-lanes-wrap" class="tl-lanes-wrap">
+            <div id="tl-lanes-inner"></div>
+            <div id="tl-loop-lanes" class="tl-loop-band"></div>
+            <div id="tl-snap-guide" class="tl-snap-guide"></div>
+            <div id="tl-playhead" class="tl-playhead"></div>
+          </div>
+          <div id="tl-scrollbar" class="tl-scrollbar">
+            <div id="tl-scroll-thumb" class="tl-scroll-thumb"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Render Export Dialog -->
+  <dialog id="dlg-render" class="studio-dialog">
+    <div class="dlg-header">
+      <span class="dlg-title">Render Video</span>
+      <button class="btn ghost icon-only" data-close-dialog="dlg-render" aria-label="Close">×</button>
+    </div>
+    <div class="dlg-body">
+      <div class="grid-2">
+        <div class="ctrl-row">
+          <label class="ctrl-label" for="ren-res">Resolution</label>
+          <select id="ren-res" class="select-input">
+            <option value="1920x1080">1920 × 1080 (1080p)</option>
+            <option value="1280x720">1280 × 720 (720p)</option>
+            <option value="3840x2160">3840 × 2160 (4K)</option>
+            <option value="1080x1920">1080 × 1920 (Vertical)</option>
+          </select>
+        </div>
+        <div class="ctrl-row">
+          <label class="ctrl-label" for="ren-codec">Video Codec</label>
+          <select id="ren-codec" class="select-input">
+            <option value="libx264">H.264 (libx264)</option>
+            <option value="h264_nvenc">H.264 NVENC (GPU)</option>
+            <option value="libvpx-vp9">VP9 (WebM)</option>
+            <option value="prores_ks">ProRes 4444 (Alpha)</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="ctrl-row">
+          <label class="ctrl-label" for="ren-crf">Quality (CRF) <span id="ren-crf-val" class="ctrl-val">18</span></label>
+          <input id="ren-crf" type="range" min="10" max="32" step="1" value="18" />
+        </div>
+        <div class="ctrl-row">
+          <label class="ctrl-label" for="ren-fps">Frame Rate</label>
+          <select id="ren-fps" class="select-input">
+            <option value="source">Match Source</option>
+            <option value="60">60 fps</option>
+            <option value="30">30 fps</option>
+          </select>
+        </div>
+      </div>
+      <label class="toggle-row" id="ren-range-row">
+        <span>Export Loop Region only <span id="ren-range-lbl" class="mono ctrl-val"></span></span>
+        <input id="ren-range-only" type="checkbox" />
+      </label>
+      <label class="toggle-row">
+        <span>Captions overlay only (transparent ProRes)</span>
+        <input id="ren-alpha" type="checkbox" />
+      </label>
+      <div id="ren-progress-box" hidden>
+        <div class="ctrl-label" style="margin-bottom:4px">
+          <span id="ren-status-txt">Rendering...</span>
+          <span id="ren-pct" class="ctrl-val">0%</span>
+        </div>
+        <div class="progress-track"><div id="ren-bar" class="progress-fill"></div></div>
+      </div>
+    </div>
+    <div class="dlg-footer">
+      <button id="btn-ren-cancel" class="btn" hidden>Cancel Render</button>
+      <button class="btn" data-close-dialog="dlg-render">Close</button>
+      <button id="btn-ren-start" class="btn danger-solid">Start Render</button>
+    </div>
+  </dialog>
+
+  <!-- Whisper AI Dialog -->
+  <dialog id="dlg-whisper" class="studio-dialog">
+    <div class="dlg-header">
+      <span class="dlg-title">Whisper Auto-Transcribe</span>
+      <button class="btn ghost icon-only" data-close-dialog="dlg-whisper" aria-label="Close">×</button>
+    </div>
+    <div class="dlg-body">
+      <div class="grid-2">
+        <div class="ctrl-row">
+          <label class="ctrl-label" for="wh-lang">Language</label>
+          <select id="wh-lang" class="select-input">
+            <option value="auto">Auto Detect</option>
+            <option value="en">English</option>
+            <option value="ja">Japanese</option>
+            <option value="es">Spanish</option>
+            <option value="fr">French</option>
+            <option value="de">German</option>
+            <option value="ko">Korean</option>
+            <option value="zh">Chinese</option>
+          </select>
+        </div>
+        <div class="ctrl-row">
+          <label class="ctrl-label" for="wh-dev">Device ID</label>
+          <select id="wh-dev" class="select-input">
+            <option value="0">GPU 0 (CUDA)</option>
+            <option value="cpu">CPU</option>
+          </select>
+        </div>
+      </div>
+      <label class="toggle-row">
+        <span>Translate speech to English</span>
+        <input id="wh-translate" type="checkbox" />
+      </label>
+      <div id="wh-status" class="panel-meta">Ready to transcribe active video.</div>
+    </div>
+    <div class="dlg-footer">
+      <button id="btn-wh-cancel" class="btn" hidden>Cancel</button>
+      <button class="btn" data-close-dialog="dlg-whisper">Close</button>
+      <button id="btn-wh-start" class="btn primary">Start Transcription</button>
+    </div>
+  </dialog>
+
+  <!-- Command Palette Dialog -->
+  <dialog id="dlg-cmd" class="studio-dialog">
+    <div class="dlg-header">
+      <span class="dlg-title">Command Palette</span>
+      <button class="btn ghost icon-only" data-close-dialog="dlg-cmd" aria-label="Close">×</button>
+    </div>
+    <div class="dlg-body">
+      <input id="cmd-search" class="text-input" placeholder="Search actions, presets, or shortcuts..." autocomplete="off" />
+      <div id="cmd-list" class="cmd-list"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/app.js?v=2"></script>
+</body>
+</html>

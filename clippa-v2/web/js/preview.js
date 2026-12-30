@@ -109,16 +109,17 @@ export class PreviewStage {
     this.trimMonitor = null;
     // Video Scopes state
     this.scopeCanvas = null;
-    this.scopeMode = "both"; // "waveform" | "parade" | "both"
+    this.scopeMode = "both"; // "waveform" | "parade" | "vectorscope" | "both"
     this.lastScopeTs = 0;
     this.lastRenderedFrame = null;
+    this.viewerZoomMode = "fit";
 
     this.wireCompareDivider();
     this.wireGizmoPointer();
     this.wireDragDrop();
     this.buildScopesDock();
     this.resizeCanvas();
-    new ResizeObserver(() => this.resizeCanvas()).observe(this.stageFrame);
+    new ResizeObserver(() => this.resizeCanvas()).observe(this.stageWrap);
   }
 
   buildVuBars() {
@@ -176,10 +177,34 @@ export class PreviewStage {
   }
 
   resizeCanvas() {
-    const r = this.stageFrame.getBoundingClientRect();
+    const proj = this.app.project || { canvas_width: 1920, canvas_height: 1080 };
+    const aspect = (Number(proj.canvas_width) || 1920) / Math.max(1, Number(proj.canvas_height) || 1080);
+    const wrapW = Math.max(32, (this.stageWrap?.clientWidth || 640) - 20);
+    const wrapH = Math.max(18, (this.stageWrap?.clientHeight || 360) - 20);
+
+    let fw;
+    let fh;
+    if (this.viewerZoomMode === "fit") {
+      fw = wrapW;
+      fh = fw / aspect;
+      if (fh > wrapH) {
+        fh = wrapH;
+        fw = fh * aspect;
+      }
+    } else {
+      const z = parseFloat(this.viewerZoomMode) || 1;
+      fw = Math.round(1280 * z);
+      fh = Math.round(fw / aspect);
+    }
+
+    fw = Math.max(32, Math.floor(fw));
+    fh = Math.max(18, Math.floor(fh));
+    this.stageFrame.style.width = `${fw}px`;
+    this.stageFrame.style.height = `${fh}px`;
+
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.max(16, Math.round(r.width * dpr));
-    const h = Math.max(9, Math.round(r.height * dpr));
+    const w = Math.max(16, Math.round(fw * dpr));
+    const h = Math.max(9, Math.round(fh * dpr));
     if (this.stageCanvas.width !== w || this.stageCanvas.height !== h) {
       this.stageCanvas.width = w;
       this.stageCanvas.height = h;
@@ -193,16 +218,7 @@ export class PreviewStage {
   }
 
   applyViewerZoom(mode) {
-    if (mode === "fit") {
-      this.stageFrame.style.width = "100%";
-      this.stageFrame.style.maxWidth = "100%";
-      this.stageFrame.style.maxHeight = "100%";
-    } else {
-      const z = parseFloat(mode) || 1;
-      this.stageFrame.style.maxWidth = "none";
-      this.stageFrame.style.maxHeight = "none";
-      this.stageFrame.style.width = `${Math.round(1280 * z)}px`;
-    }
+    this.viewerZoomMode = mode || "fit";
     this.resizeCanvas();
   }
 
@@ -292,6 +308,12 @@ export class PreviewStage {
   setPlaying(play) {
     this.app.playing = Boolean(play);
     if (play) {
+      const { loopEnabled, loopInMs, loopOutMs } = this.app;
+      if (loopEnabled && loopInMs != null && loopOutMs != null && loopOutMs > loopInMs) {
+        if (this.app.playheadMs < loopInMs || this.app.playheadMs >= loopOutMs) {
+          this.app.playheadMs = loopInMs;
+        }
+      }
       this.audioEngine.ensureContext();
       this.applyVolume();
       const scopeProj = this.app.getEditingScopeProject();
@@ -1042,12 +1064,27 @@ export class PreviewStage {
   wireDragDrop() {
     this.stageWrap.addEventListener("dragover", (e) => {
       e.preventDefault();
+      if (this.app.draggingMediaAssetIds?.length) e.dataTransfer.dropEffect = "copy";
       this.stageWrap.classList.add("drop-active");
     });
     this.stageWrap.addEventListener("dragleave", () => this.stageWrap.classList.remove("drop-active"));
     this.stageWrap.addEventListener("drop", (e) => {
       e.preventDefault();
       this.stageWrap.classList.remove("drop-active");
+      let mediaIds = this.app.draggingMediaAssetIds;
+      if (!mediaIds?.length) {
+        try {
+          const raw = e.dataTransfer?.getData("application/x-clippa-media");
+          if (raw) mediaIds = JSON.parse(raw);
+        } catch {
+          mediaIds = null;
+        }
+      }
+      if (Array.isArray(mediaIds) && mediaIds.length > 0) {
+        this.app.dropAssetsOntoTimeline(mediaIds, null, Math.round(this.app.playheadMs));
+        this.app.draggingMediaAssetIds = null;
+        return;
+      }
       this.app.setStatus("Use + Media or File → Open Media to link local files securely");
       this.app.openMedia("video");
     });

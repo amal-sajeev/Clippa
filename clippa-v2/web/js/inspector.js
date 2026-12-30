@@ -389,11 +389,39 @@ export class InspectorView {
           el("div", { class: "empty-hint", text: "No media files yet. Use + Video, + Image, or + Audio above." })
         );
       } else {
-        for (const ast of proj.assets) {
+        const selIds = this.app.selectedAssetIds;
+        if (selIds.size > 0) {
+          this.leftBody.appendChild(
+            el("div", { class: "media-multi-bar" }, [
+              el("span", { style: "flex:1;font-weight:600", text: `${selIds.size} selected · Drag to timeline` }),
+              el("button", {
+                class: "btn compact primary",
+                text: "Insert All",
+                "data-tip": "Insert Selected Media::Place all selected Media Bin items sequentially at the playhead",
+                onClick: () => this.app.dropAssetsOntoTimeline([...selIds], null, Math.round(this.app.playheadMs)),
+              }),
+              el("button", {
+                class: "btn compact",
+                text: "Clear",
+                onClick: () => { selIds.clear(); this.renderLeft(); },
+              }),
+            ])
+          );
+        }
+
+        proj.assets.forEach((ast, astIdx) => {
           const rangeCount = (ast.source_ranges || []).length;
           const proxyReady = ast.proxy_status === "ready" || Boolean(ast.proxy_path);
-          this.leftBody.appendChild(
-            el("div", { class: "speaker-row" }, [
+          const isSel = selIds.has(ast.id);
+          const card = el(
+            "div",
+            {
+              class: "speaker-row media-item" + (isSel ? " selected" : ""),
+              draggable: "true",
+              "data-asset-id": ast.id,
+              "data-tip": `${ast.name}::Drag freely onto any timeline track · Click to select · Ctrl+Click / Shift+Click for multi-select`,
+            },
+            [
               el("div", { class: "sub-item-top" }, [
                 el("div", { class: "ctrl-inline" }, [
                   el("span", { class: "badge", text: ast.kind.toUpperCase() }),
@@ -408,38 +436,88 @@ export class InspectorView {
                   class: "btn compact primary",
                   text: "Trimmer",
                   "data-tip": "Open in Source Trimmer::Review this asset independently with I/O, Favorite/Reject, and Subclips",
-                  onClick: () => this.app.openAssetInTrimmer(ast.id),
+                  onClick: (ev) => { ev.stopPropagation(); this.app.openAssetInTrimmer(ast.id); },
                 }),
                 el("button", {
                   class: "btn compact",
                   text: "Insert",
                   "data-tip": "Insert Clip::Place this asset on a matching track at the playhead",
-                  onClick: () => this.app.insertAssetAtPlayhead(ast),
+                  onClick: (ev) => { ev.stopPropagation(); this.app.insertAssetAtPlayhead(ast); },
                 }),
                 ast.kind === "video"
                   ? el("button", {
                       class: "btn compact",
                       text: proxyReady ? "Re-Proxy" : "Proxy",
                       "data-tip": "Generate 720p Proxy::Create a lightweight edit proxy for fast scrubbing",
-                      onClick: () => generateProxyForAsset(this.app, ast.id, 720),
+                      onClick: (ev) => { ev.stopPropagation(); generateProxyForAsset(this.app, ast.id, 720); },
                     })
                   : null,
                 el("button", {
                   class: "btn compact",
                   text: "Replace",
                   "data-tip": "Replace Media::Swap source file while keeping all timeline edits, trims, FX, and motion",
-                  onClick: () => openReplaceMediaDialog(this.app, ast.id),
+                  onClick: (ev) => { ev.stopPropagation(); openReplaceMediaDialog(this.app, ast.id); },
                 }),
                 el("button", {
                   class: "btn compact danger",
                   text: "Remove",
                   "data-tip": "Remove Asset::Remove this asset and its clips from the project",
-                  onClick: () => this.app.removeAsset(ast.id),
+                  onClick: (ev) => { ev.stopPropagation(); this.app.removeAsset(ast.id); },
                 }),
               ]),
-            ])
+            ]
           );
-        }
+
+          card.addEventListener("click", (ev) => {
+            if (ev.target.closest("button")) return;
+            if (ev.shiftKey && this.app.lastSelectedAssetId) {
+              const prevIdx = proj.assets.findIndex((x) => x.id === this.app.lastSelectedAssetId);
+              if (prevIdx >= 0) {
+                const lo = Math.min(prevIdx, astIdx);
+                const hi = Math.max(prevIdx, astIdx);
+                if (!ev.ctrlKey && !ev.metaKey) selIds.clear();
+                for (let k = lo; k <= hi; k++) selIds.add(proj.assets[k].id);
+              } else {
+                selIds.add(ast.id);
+              }
+            } else if (ev.ctrlKey || ev.metaKey) {
+              if (selIds.has(ast.id)) selIds.delete(ast.id);
+              else selIds.add(ast.id);
+              this.app.lastSelectedAssetId = ast.id;
+            } else {
+              selIds.clear();
+              selIds.add(ast.id);
+              this.app.lastSelectedAssetId = ast.id;
+            }
+            this.renderLeft();
+          });
+
+          card.addEventListener("dragstart", (ev) => {
+            if (!selIds.has(ast.id)) {
+              selIds.clear();
+              selIds.add(ast.id);
+              this.app.lastSelectedAssetId = ast.id;
+            }
+            const dragIds = proj.assets.filter((x) => selIds.has(x.id)).map((x) => x.id);
+            this.app.draggingMediaAssetIds = dragIds;
+            try {
+              ev.dataTransfer.effectAllowed = "copy";
+              ev.dataTransfer.setData("application/x-clippa-media", JSON.stringify(dragIds));
+              ev.dataTransfer.setData("text/plain", dragIds.join(","));
+            } catch {
+              // ignore
+            }
+            const cleanup = () => {
+              this.app.draggingMediaAssetIds = null;
+              document.querySelectorAll(".tl-lane.media-drop-target").forEach((l) => l.classList.remove("media-drop-target"));
+              document.querySelectorAll(".tl-media-drop-ghost").forEach((g) => g.remove());
+              window.removeEventListener("dragend", cleanup);
+            };
+            window.addEventListener("dragend", cleanup);
+          });
+
+          this.leftBody.appendChild(card);
+        });
       }
     } else if (tab === "speakers") {
       this.leftMeta.textContent = `${proj.speakers.length} profiles`;

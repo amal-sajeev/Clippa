@@ -570,6 +570,74 @@ export class TimelineView {
         }
       }
 
+      // Free Media Bin Drag-and-Drop directly onto ANY timeline lane & timestamp
+      lane.addEventListener("dragover", (ev) => {
+        const hasMedia =
+          Boolean(this.app.draggingMediaAssetIds?.length) ||
+          Array.from(ev.dataTransfer?.types || []).includes("application/x-clippa-media");
+        if (!hasMedia) return;
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = "copy";
+        lane.classList.add("media-drop-target");
+
+        const r = this.viewport.getBoundingClientRect();
+        const rawMs = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
+        const snapped = this.snap(rawMs, null);
+        const dropMs = this.quantizeMs(snapped.ms, tr.kind === "audio");
+
+        const ids = this.app.draggingMediaAssetIds || [];
+        const assets = ids.map((id) => (this.app.project?.assets || []).find((a) => a.id === id)).filter(Boolean);
+        const totalDur = assets.reduce((acc, a) => acc + Math.max(2000, a.duration_ms || 5000), 0) || 5000;
+
+        let ghost = lane.querySelector(".tl-media-drop-ghost");
+        if (!ghost) {
+          document.querySelectorAll(".tl-media-drop-ghost").forEach((g) => g.remove());
+          ghost = document.createElement("div");
+          ghost.className = "tl-media-drop-ghost";
+          lane.appendChild(ghost);
+        }
+        const gx0 = this.msToX(dropMs);
+        const gx1 = this.msToX(dropMs + totalDur);
+        ghost.style.left = `${gx0}px`;
+        ghost.style.width = `${Math.max(36, gx1 - gx0)}px`;
+        ghost.textContent = assets.length > 1 ? `${assets.length} media items` : (assets[0]?.name || "Drop media");
+        this.showHud(
+          ev.clientX,
+          ev.clientY,
+          `Drop ${assets.length || 1} item${assets.length === 1 ? "" : "s"} → ${tr.name} @ ${fmtTime(dropMs)}`
+        );
+      });
+      lane.addEventListener("dragleave", (ev) => {
+        if (lane.contains(ev.relatedTarget)) return;
+        lane.classList.remove("media-drop-target");
+        lane.querySelector(".tl-media-drop-ghost")?.remove();
+        this.hideHud();
+      });
+      lane.addEventListener("drop", (ev) => {
+        let mediaIds = this.app.draggingMediaAssetIds;
+        if (!mediaIds?.length) {
+          try {
+            const raw = ev.dataTransfer?.getData("application/x-clippa-media");
+            if (raw) mediaIds = JSON.parse(raw);
+          } catch {
+            mediaIds = null;
+          }
+        }
+        if (!Array.isArray(mediaIds) || mediaIds.length === 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        lane.classList.remove("media-drop-target");
+        document.querySelectorAll(".tl-media-drop-ghost").forEach((g) => g.remove());
+        this.hideHud();
+
+        const r = this.viewport.getBoundingClientRect();
+        const rawMs = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
+        const snapped = this.snap(rawMs, null);
+        const dropMs = this.quantizeMs(snapped.ms, tr.kind === "audio");
+        this.app.draggingMediaAssetIds = null;
+        this.app.dropAssetsOntoTimeline(mediaIds, tr.id, dropMs);
+      });
+
       // Empty lane pointerdown: Ctrl+Shift+Drag = Range selection; Plain drag = Marquee box; Click = seek & clear
       lane.addEventListener("pointerdown", (ev) => {
         if (ev.target !== lane && ev.target !== this.waveCanvas) return;
@@ -1597,16 +1665,14 @@ export class TimelineView {
       this.app.activeTrackId = track.id;
       this.app.selectedOverlapId = null;
 
-      // Ctrl+Shift+Drag over event creates Range Selection
+      // Ctrl+Shift+Drag over event creates unified VEGAS Time/Loop Selection
       if (ev.ctrlKey && ev.shiftKey && !ev.target.dataset?.mode) {
         const r = this.viewport.getBoundingClientRect();
-        const startMs = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
+        const startMs = Math.round(this.snap(this.xToMs(clamp(ev.clientX - r.left, 0, r.width)), null).ms);
         el.setPointerCapture(ev.pointerId);
         this.rangeDrag = { anchorMs: startMs, trackId: track.id };
-        this.app.rangeInMs = Math.round(startMs);
-        this.app.rangeOutMs = Math.round(startMs);
         this.app.rangeTrackId = track.id;
-        this.renderRangeBand();
+        this.app.setTimeSelection(startMs, startMs);
         return;
       }
 
@@ -1688,11 +1754,11 @@ export class TimelineView {
     el.addEventListener("pointermove", (ev) => {
       if (this.rangeDrag) {
         const r = this.viewport.getBoundingClientRect();
-        const curMs = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
-        this.app.rangeInMs = Math.round(Math.min(this.rangeDrag.anchorMs, curMs));
-        this.app.rangeOutMs = Math.round(Math.max(this.rangeDrag.anchorMs, curMs));
-        this.renderRangeBand();
-        this.showHud(ev.clientX, ev.clientY, `Range: ${fmtTime(this.app.rangeInMs)} → ${fmtTime(this.app.rangeOutMs)}`);
+        const curMs = Math.round(this.snap(this.xToMs(clamp(ev.clientX - r.left, 0, r.width)), null).ms);
+        const lo = Math.min(this.rangeDrag.anchorMs, curMs);
+        const hi = Math.max(this.rangeDrag.anchorMs, curMs);
+        this.app.setTimeSelection(lo, hi);
+        this.showHud(ev.clientX, ev.clientY, `Selection: ${fmtTime(lo)} → ${fmtTime(hi)} · Q Loop · S Split Both Sides`);
         return;
       }
       if (!this.drag || this.drag.item.id !== item.id) return;
@@ -2107,6 +2173,15 @@ export class TimelineView {
         el.style.left = `${x0}px`;
         el.style.width = `${w}px`;
       }
+      if (!this.loopRulerEl.querySelector(".tl-loop-handle")) {
+        const hl = document.createElement("div");
+        hl.className = "tl-loop-handle left";
+        hl.dataset.loopSide = "in";
+        const hr = document.createElement("div");
+        hr.className = "tl-loop-handle right";
+        hr.dataset.loopSide = "out";
+        this.loopRulerEl.append(hl, hr);
+      }
     } else {
       this.loopRulerEl.style.display = "none";
       this.loopLanesEl.style.display = "none";
@@ -2194,6 +2269,9 @@ export class TimelineView {
 
   wireEvents() {
     let scrubbing = false;
+    let rulerSel = null; // VEGAS ruler time/loop selection drag
+    let loopEdgeDrag = null; // Resizing left/right handle of loop region
+
     const scrubTo = (ev) => {
       const r = this.rulerWrap.getBoundingClientRect();
       const ms = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
@@ -2202,17 +2280,116 @@ export class TimelineView {
       this.app.updateTimecodeUI();
       if (!this.app.tmDrawer.hidden) this.app.refreshMotionViews();
     };
+
+    // Dragging the red Playhead Cap scrubs continuously
+    if (this.playheadCapEl) {
+      this.playheadCapEl.style.pointerEvents = "auto";
+      this.playheadCapEl.style.cursor = "ew-resize";
+      this.playheadCapEl.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.stopPropagation();
+        scrubbing = true;
+        this.playheadCapEl.setPointerCapture(ev.pointerId);
+        scrubTo(ev);
+      });
+      this.playheadCapEl.addEventListener("pointermove", (ev) => {
+        if (scrubbing) scrubTo(ev);
+      });
+      this.playheadCapEl.addEventListener("pointerup", () => { scrubbing = false; });
+      this.playheadCapEl.addEventListener("pointercancel", () => { scrubbing = false; });
+    }
+
+    // Loop Region ruler bar: drag left/right handles to resize, dblclick to toggle loop, right-click for VEGAS menu
+    if (this.loopRulerEl) {
+      this.loopRulerEl.addEventListener("pointerdown", (ev) => {
+        const side = ev.target.dataset?.loopSide;
+        if (side && ev.button === 0) {
+          ev.stopPropagation();
+          loopEdgeDrag = { side };
+          this.loopRulerEl.setPointerCapture(ev.pointerId);
+        }
+      });
+      this.loopRulerEl.addEventListener("pointermove", (ev) => {
+        if (!loopEdgeDrag) return;
+        const r = this.rulerWrap.getBoundingClientRect();
+        const rawMs = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
+        const ms = Math.round(this.snap(rawMs, null).ms);
+        let a = this.app.loopInMs ?? 0;
+        let b = this.app.loopOutMs ?? 0;
+        if (loopEdgeDrag.side === "in") a = ms;
+        else b = ms;
+        this.app.setTimeSelection(Math.min(a, b), Math.max(a, b));
+        const durS = (Math.abs(b - a) / 1000).toFixed(2);
+        this.showHud(ev.clientX, ev.clientY, `Loop/Selection: ${fmtTime(Math.min(a, b))} → ${fmtTime(Math.max(a, b))} (${durS}s)`);
+      });
+      const endLoopEdge = () => {
+        if (!loopEdgeDrag) return;
+        loopEdgeDrag = null;
+        this.hideHud();
+      };
+      this.loopRulerEl.addEventListener("pointerup", endLoopEdge);
+      this.loopRulerEl.addEventListener("pointercancel", endLoopEdge);
+      this.loopRulerEl.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        this.app.loopEnabled = !this.app.loopEnabled;
+        this.app.updateTransportUI();
+        this.app.setStatus(`Loop Playback: ${this.app.loopEnabled ? "On" : "Off"}`);
+      });
+      this.loopRulerEl.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.app.showTimeSelectionContextMenu(ev.clientX, ev.clientY);
+      });
+    }
+
+    // Time Ruler: Click = seek playhead; Drag horizontally (>= 6px) = VEGAS Time Selection / Loop Region; Alt+Drag = scrub
     this.rulerWrap.addEventListener("pointerdown", (ev) => {
-      if (ev.target.closest?.(".tl-region-bar")) return;
-      scrubbing = true;
+      if (ev.button !== 0) return;
+      if (ev.target.closest?.(".tl-region-bar") || ev.target.dataset?.loopSide) return;
       this.rulerWrap.setPointerCapture(ev.pointerId);
-      scrubTo(ev);
+      if (ev.altKey) {
+        scrubbing = true;
+        scrubTo(ev);
+        return;
+      }
+      const r = this.rulerWrap.getBoundingClientRect();
+      const startX = clamp(ev.clientX - r.left, 0, r.width);
+      const anchorMs = Math.round(this.snap(this.xToMs(startX), null).ms);
+      rulerSel = { startX, anchorMs, moved: false };
+      this.app.preview.seek(anchorMs, { scrubAudio: this.app.audioScrubEnabled });
+      this.renderPlayheadAndLoop();
+      this.app.updateTimecodeUI();
+      if (!this.app.tmDrawer.hidden) this.app.refreshMotionViews();
     });
     this.rulerWrap.addEventListener("pointermove", (ev) => {
-      if (scrubbing) scrubTo(ev);
+      if (scrubbing) {
+        scrubTo(ev);
+        return;
+      }
+      if (!rulerSel) return;
+      const r = this.rulerWrap.getBoundingClientRect();
+      const curX = clamp(ev.clientX - r.left, 0, r.width);
+      if (!rulerSel.moved && Math.abs(curX - rulerSel.startX) < 6) return;
+      rulerSel.moved = true;
+      const curMs = Math.round(this.snap(this.xToMs(curX), null).ms);
+      const lo = Math.min(rulerSel.anchorMs, curMs);
+      const hi = Math.max(rulerSel.anchorMs, curMs);
+      this.app.setTimeSelection(lo, hi);
+      const durS = ((hi - lo) / 1000).toFixed(2);
+      this.showHud(ev.clientX, ev.clientY, `Selection: ${fmtTime(lo)} → ${fmtTime(hi)} (${durS}s) · Q Loop · S Split Both Sides`);
     });
-    this.rulerWrap.addEventListener("pointerup", () => (scrubbing = false));
-    this.rulerWrap.addEventListener("pointercancel", () => (scrubbing = false));
+    const endRuler = () => {
+      scrubbing = false;
+      if (rulerSel) {
+        if (rulerSel.moved && this.app.loopInMs != null && this.app.loopOutMs != null && this.app.loopOutMs - this.app.loopInMs >= 80) {
+          this.app.setStatus(`Time selection: ${fmtTime(this.app.loopInMs)} → ${fmtTime(this.app.loopOutMs)} — press Q to loop or S to split both sides`);
+        }
+        rulerSel = null;
+        this.hideHud();
+      }
+    };
+    this.rulerWrap.addEventListener("pointerup", endRuler);
+    this.rulerWrap.addEventListener("pointercancel", endRuler);
 
     // Marquee drag, Range drag & Hover Skimming on lanesWrap
     let lastSkimTs = 0;
@@ -2222,10 +2399,10 @@ export class TimelineView {
       if (this.rangeDrag) {
         const r = this.viewport.getBoundingClientRect();
         const curMs = this.xToMs(clamp(ev.clientX - r.left, 0, r.width));
-        this.app.rangeInMs = Math.round(Math.min(this.rangeDrag.anchorMs, curMs));
-        this.app.rangeOutMs = Math.round(Math.max(this.rangeDrag.anchorMs, curMs));
-        this.renderRangeBand();
-        this.showHud(ev.clientX, ev.clientY, `Range: ${fmtTime(this.app.rangeInMs)} → ${fmtTime(this.app.rangeOutMs)}`);
+        const lo = Math.round(Math.min(this.rangeDrag.anchorMs, curMs));
+        const hi = Math.round(Math.max(this.rangeDrag.anchorMs, curMs));
+        this.app.setTimeSelection(lo, hi);
+        this.showHud(ev.clientX, ev.clientY, `Selection: ${fmtTime(lo)} → ${fmtTime(hi)} · Q Loop · S Split Both Sides`);
         return;
       }
 

@@ -91,6 +91,9 @@ class ClippaStudio {
     this.selectedClipIds = new Set();
     this.selectedOverlapId = null;
     this.selectedFadeTransition = null; // { itemId, isSub, side: "in"|"out" }
+    this.selectedAssetIds = new Set();
+    this.lastSelectedAssetId = null;
+    this.draggingMediaAssetIds = null;
     this.draggingTransition = null;
     this.copiedTransition = null;
     this.clipboardEvents = null;
@@ -363,6 +366,7 @@ class ClippaStudio {
     document.getElementById("btn-redo").disabled = !this.canRedo;
     document.getElementById("log-count").textContent = String(this.activityLog.length);
     document.getElementById("stage-res").textContent = `${this.project.canvas_width}×${this.project.canvas_height} · ${Math.round(this.project.canvas_fps)} fps`;
+    if (this.preview?.resizeCanvas) this.preview.resizeCanvas();
 
     const titleInp = document.getElementById("proj-title");
     if (document.activeElement !== titleInp) titleInp.value = this.project.title || "Untitled Project";
@@ -1502,45 +1506,287 @@ class ClippaStudio {
   }
 
   insertAssetAtPlayhead(ast) {
+    this.dropAssetsOntoTimeline([ast.id], null, Math.round(this.playheadMs));
+  }
+
+  dropAssetsOntoTimeline(assetIds, targetTrackId, dropMs) {
+    const ids = Array.isArray(assetIds) ? assetIds : [];
     const scopeProj = this.getEditingScopeProject();
-    const kind = ast.kind === "image" ? "overlay" : ast.kind === "audio" ? "audio" : "video";
-    const tr = scopeProj.tracks.find((t) => t.kind === kind) || scopeProj.tracks[0];
-    if (!tr) return;
-    const dur = Math.max(2000, ast.duration_ms || 5000);
-    const id = `clp_${Date.now()}`;
-    scopeProj.clips.push({
-      id,
-      track_id: tr.id,
-      kind,
-      label: ast.name,
-      asset_id: ast.id,
-      start_ms: Math.round(this.playheadMs),
-      end_ms: Math.round(this.playheadMs + dur),
-      source_in_ms: 0,
-      speed_rate: 1,
-      scale: 1,
-      pos_x: 0,
-      pos_y: 0,
-      rotation_deg: 0,
-      opacity: 1,
-      saturation: 1,
-      contrast: 1,
-      brightness: 0,
-      fade_in_ms: 15,
-      fade_out_ms: 15,
-    });
-    if (this.playheadMs + dur > this.project.duration_ms) this.project.duration_ms = Math.round(this.playheadMs + dur);
-    this.selectSingleEvent(id, false, false);
-    this.commitProject(`Insert ${ast.name}`);
+    const assets = ids
+      .map((id) => (this.project.assets || []).find((a) => a.id === id))
+      .filter(Boolean);
+    if (!assets.length) return;
+
+    const preferredTrack = targetTrackId ? scopeProj.tracks.find((t) => t.id === targetTrackId) : null;
+    const pickTrackForAsset = (ast) => {
+      const wantKind = ast.kind === "image" ? "overlay" : ast.kind === "audio" ? "audio" : "video";
+      if (preferredTrack && !preferredTrack.locked) {
+        if (wantKind === "audio" && preferredTrack.kind === "audio") return preferredTrack;
+        if ((wantKind === "video" || wantKind === "overlay") && (preferredTrack.kind === "video" || preferredTrack.kind === "overlay")) {
+          return preferredTrack;
+        }
+      }
+      const existing = scopeProj.tracks.find((t) => t.kind === wantKind && !t.locked)
+        || scopeProj.tracks.find((t) => (wantKind === "overlay" ? t.kind === "video" : t.kind === wantKind) && !t.locked);
+      if (existing) return existing;
+      const newTr = {
+        id: `trk_${wantKind}_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        name: wantKind === "audio" ? "Audio Track" : wantKind === "overlay" ? "Video Overlay" : "Video Track",
+        kind: wantKind,
+        role: wantKind === "audio" ? "bgm" : wantKind === "overlay" ? "pip" : "main_video",
+        bus_id: wantKind === "audio" ? "music" : "dialogue",
+        visible: true,
+        muted: false,
+        solo: false,
+        locked: false,
+        gain_db: 0,
+      };
+      scopeProj.tracks.push(newTr);
+      return newTr;
+    };
+
+    let cursorMs = Math.max(0, Math.round(dropMs ?? this.playheadMs));
+    this.clearSelection();
+    const addedIds = [];
+    for (let i = 0; i < assets.length; i++) {
+      const ast = assets[i];
+      const tr = pickTrackForAsset(ast);
+      const dur = Math.max(2000, ast.duration_ms || 5000);
+      const id = `clp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+      const clipKind = ast.kind === "audio" ? "audio" : tr.kind === "overlay" || ast.kind === "image" ? "overlay" : "video";
+      scopeProj.clips.push({
+        id,
+        track_id: tr.id,
+        kind: clipKind,
+        label: ast.name,
+        asset_id: ast.id,
+        start_ms: cursorMs,
+        end_ms: cursorMs + dur,
+        source_in_ms: 0,
+        speed_rate: 1,
+        preserve_pitch: true,
+        scale: 1,
+        pos_x: 0,
+        pos_y: 0,
+        rotation_deg: 0,
+        opacity: 1,
+        saturation: 1,
+        contrast: 1,
+        brightness: 0,
+        gain_db: 0,
+        pan: 0,
+        fade_in_ms: 15,
+        fade_out_ms: 15,
+      });
+      addedIds.push(id);
+      this.selectedClipIds.add(id);
+      this.selectedClipId = id;
+      this.activeTrackId = tr.id;
+      cursorMs += dur;
+    }
+
+    if (cursorMs > this.project.duration_ms) this.project.duration_ms = cursorMs;
+    const label = assets.length === 1 ? `Drop ${assets[0].name}` : `Drop ${assets.length} media items`;
+    this.commitProject(label);
+    this.setStatus(`${label} at ${fmtTime(Math.max(0, Math.round(dropMs ?? this.playheadMs)))}`, "ok");
+  }
+
+  setTimeSelection(inMs, outMs, opts = {}) {
+    const lo = Math.max(0, Math.round(Math.min(inMs, outMs)));
+    const hi = Math.max(lo, Math.round(Math.max(inMs, outMs)));
+    this.rangeInMs = lo;
+    this.rangeOutMs = hi;
+    this.loopInMs = lo;
+    this.loopOutMs = hi;
+    if (opts.enableLoop != null) this.loopEnabled = Boolean(opts.enableLoop);
+    this.timeline?.renderPlayheadAndLoop();
+    this.timeline?.renderRangeBand();
+    this.updateTransportUI();
+  }
+
+  clearTimeSelection() {
+    this.rangeInMs = null;
+    this.rangeOutMs = null;
+    this.rangeTrackId = null;
+    this.loopInMs = null;
+    this.loopOutMs = null;
+    this.loopEnabled = false;
+    this.timeline?.renderPlayheadAndLoop();
+    this.timeline?.renderRangeBand();
+    this.updateTransportUI();
+    this.setStatus("Cleared time selection");
+  }
+
+  showTimeSelectionContextMenu(x, y) {
+    const lo = this.rangeInMs ?? this.loopInMs;
+    const hi = this.rangeOutMs ?? this.loopOutMs;
+    if (lo == null || hi == null || hi <= lo) return;
+    this.buildCtxMenu(x, y, [
+      {
+        label: this.loopEnabled ? "Disable Loop Playback" : "Enable Loop Playback",
+        kbd: "Q",
+        run: () => {
+          this.loopEnabled = !this.loopEnabled;
+          this.updateTransportUI();
+          this.setStatus(`Loop Playback: ${this.loopEnabled ? "On" : "Off"}`);
+        },
+      },
+      {
+        label: "Play Selection Looped",
+        kbd: "Space",
+        run: () => {
+          this.loopEnabled = true;
+          this.preview.seek(lo);
+          this.preview.setPlaying(true);
+          this.updateTransportUI();
+        },
+      },
+      "sep",
+      {
+        label: "Split at Both Sides of Selection",
+        kbd: "S",
+        run: () => this.splitAtCursor(),
+      },
+      {
+        label: "Smart Split & Delete Selection",
+        kbd: "Alt+S",
+        run: () => this.smartSplit(),
+      },
+      {
+        label: "Trim Events to Selection",
+        kbd: "Ctrl+T",
+        run: () => this.trimEventsToRange(),
+      },
+      {
+        label: "Create Named Region from Selection",
+        kbd: "R",
+        run: () => createRegionFromSelection(this),
+      },
+      "sep",
+      {
+        label: "Clear Time Selection",
+        kbd: "Esc",
+        cls: "danger",
+        run: () => this.clearTimeSelection(),
+      },
+    ]);
   }
 
   removeAsset(assetId) {
+    this.selectedAssetIds.delete(assetId);
     this.project.assets = this.project.assets.filter((a) => a.id !== assetId);
     this.project.clips = this.project.clips.filter((c) => c.asset_id !== assetId);
     this.commitProject("Remove media asset");
   }
 
+  splitAtTimeSelection(selIn, selOut) {
+    const scopeProj = this.getEditingScopeProject();
+    const hasSelClips = this.selectedClipIds.size > 0;
+    const hasSelSubs = this.selectedSubIds.size > 0;
+    const hasExplicitSel = hasSelClips || hasSelSubs;
+    const middleClipIds = [];
+    const middleSubIds = [];
+    let splitCount = 0;
+
+    const splitClipAt = (cl, cutMs) => {
+      if (cutMs <= cl.start_ms + 40 || cutMs >= cl.end_ms - 40) return [cl];
+      const left = structuredClone(cl);
+      left.end_ms = cutMs;
+      const right = structuredClone(cl);
+      right.id = `clp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const dt = cutMs - cl.start_ms;
+      right.source_in_ms = Math.max(0, Math.round((cl.source_in_ms || 0) + dt * Math.abs(cl.speed_rate || 1)));
+      right.start_ms = cutMs;
+      return [left, right];
+    };
+
+    const nextClips = [];
+    for (const cl of scopeProj.clips) {
+      const tr = scopeProj.tracks.find((t) => t.id === cl.track_id);
+      const targeted = hasExplicitSel ? this.selectedClipIds.has(cl.id) : true;
+      const canCut = targeted && !cl.locked && !tr?.locked && cl.start_ms < selOut - 40 && cl.end_ms > selIn + 40;
+      const cutsIn = canCut && selIn > cl.start_ms + 40 && selIn < cl.end_ms - 40;
+      const cutsOut = canCut && selOut > cl.start_ms + 40 && selOut < cl.end_ms - 40;
+      if (!cutsIn && !cutsOut) {
+        nextClips.push(cl);
+        continue;
+      }
+      splitCount++;
+      let pieces = [cl];
+      if (cutsIn) {
+        const [a, b] = splitClipAt(pieces[0], selIn);
+        pieces = [a, b];
+      }
+      if (cutsOut) {
+        const last = pieces[pieces.length - 1];
+        const [a, b] = splitClipAt(last, selOut);
+        pieces = [...pieces.slice(0, -1), a, b];
+      }
+      for (const p of pieces) {
+        nextClips.push(p);
+        if (p.start_ms >= selIn - 2 && p.end_ms <= selOut + 2) {
+          middleClipIds.push(p.id);
+        }
+      }
+    }
+
+    const nextSubs = [];
+    for (const sub of scopeProj.subtitles) {
+      const targeted = hasExplicitSel ? this.selectedSubIds.has(sub.id) : true;
+      const canCut = targeted && !sub.locked && sub.start_ms < selOut - 40 && sub.end_ms > selIn + 40;
+      const cutsIn = canCut && selIn > sub.start_ms + 40 && selIn < sub.end_ms - 40;
+      const cutsOut = canCut && selOut > sub.start_ms + 40 && selOut < sub.end_ms - 40;
+      if (!cutsIn && !cutsOut) {
+        nextSubs.push(sub);
+        continue;
+      }
+      splitCount++;
+      const splitSub = (s, cutMs) => {
+        const l = structuredClone(s);
+        l.end_ms = cutMs;
+        const r = structuredClone(s);
+        r.id = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        r.start_ms = cutMs;
+        return [l, r];
+      };
+      let pieces = [sub];
+      if (cutsIn) pieces = splitSub(pieces[0], selIn);
+      if (cutsOut) {
+        const last = pieces[pieces.length - 1];
+        pieces = [...pieces.slice(0, -1), ...splitSub(last, selOut)];
+      }
+      for (const p of pieces) {
+        nextSubs.push(p);
+        if (p.start_ms >= selIn - 2 && p.end_ms <= selOut + 2) {
+          middleSubIds.push(p.id);
+        }
+      }
+    }
+
+    if (splitCount === 0) return false;
+    scopeProj.clips = nextClips;
+    scopeProj.subtitles = nextSubs;
+    this.clearSelection();
+    for (const id of middleClipIds) {
+      this.selectedClipIds.add(id);
+      this.selectedClipId = id;
+    }
+    for (const id of middleSubIds) {
+      this.selectedSubIds.add(id);
+      this.selectedSubId = id;
+    }
+    this.commitProject(`Split at selection (${fmtTime(selIn)} & ${fmtTime(selOut)})`);
+    this.setStatus(`Split at both sides (${fmtTime(selIn)} & ${fmtTime(selOut)}) — middle segment selected`, "ok");
+    return true;
+  }
+
   async splitAtCursor() {
+    // VEGAS behavior: if an active Time/Loop Selection spans across a clip, S splits BOTH sides!
+    const selIn = this.rangeInMs ?? this.loopInMs;
+    const selOut = this.rangeOutMs ?? this.loopOutMs;
+    if (selIn != null && selOut != null && selOut - selIn >= 80) {
+      if (this.splitAtTimeSelection(Math.round(selIn), Math.round(selOut))) return;
+    }
     await this.runAction("Split", async () => {
       const res = await api.split({
         playhead_ms: Math.round(this.playheadMs),
@@ -2253,14 +2499,39 @@ class ClippaStudio {
       this.commitProject("Add marker");
     });
     document.getElementById("btn-tl-region").addEventListener("click", () => createRegionFromSelection(this));
-    document.getElementById("btn-tl-in").addEventListener("click", () => { this.loopInMs = Math.round(this.playheadMs); this.timeline.renderPlayheadAndLoop(); this.updateTransportUI(); });
-    document.getElementById("btn-tl-out").addEventListener("click", () => {
-      this.loopOutMs = Math.round(this.playheadMs);
-      if (this.loopInMs != null && this.loopOutMs > this.loopInMs) this.loopEnabled = true;
+    document.getElementById("btn-tl-in").addEventListener("click", () => {
+      const t = Math.round(this.playheadMs);
+      this.loopInMs = t;
+      this.rangeInMs = t;
+      if (this.loopOutMs != null && this.loopOutMs > t) this.rangeOutMs = this.loopOutMs;
       this.timeline.renderPlayheadAndLoop();
+      this.timeline.renderRangeBand();
       this.updateTransportUI();
     });
-    document.getElementById("btn-tl-loop").addEventListener("click", () => { this.loopEnabled = !this.loopEnabled; this.updateTransportUI(); });
+    document.getElementById("btn-tl-out").addEventListener("click", () => {
+      const t = Math.round(this.playheadMs);
+      this.loopOutMs = t;
+      this.rangeOutMs = t;
+      if (this.loopInMs != null && t > this.loopInMs) {
+        this.rangeInMs = this.loopInMs;
+        this.loopEnabled = true;
+      }
+      this.timeline.renderPlayheadAndLoop();
+      this.timeline.renderRangeBand();
+      this.updateTransportUI();
+    });
+    document.getElementById("btn-tl-loop").addEventListener("click", () => {
+      this.loopEnabled = !this.loopEnabled;
+      this.updateTransportUI();
+      this.setStatus(`Loop Playback: ${this.loopEnabled ? "On" : "Off"}`);
+    });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !document.querySelector("dialog[open], .modal-overlay")) {
+        if (this.loopInMs != null || this.rangeInMs != null) {
+          this.clearTimeSelection();
+        }
+      }
+    });
     document.getElementById("tl-role-focus").addEventListener("change", (e) => {
       this.focusRole = e.target.value;
       if (this.project.prefs) this.project.prefs.focus_role = this.focusRole;

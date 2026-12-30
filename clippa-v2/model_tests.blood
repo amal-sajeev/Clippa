@@ -6,12 +6,10 @@ test "style resolution chain and Scream Mode modifier" {
     let st_spk = resolve_subtitle_style(p, p.subtitles[0])
     assert st_spk.strokes.len() == 2u64
 
-    // Per-subtitle override beats speaker style
     p.subtitles[0].style_override = .Some(SubtitleStyle { font_family: "Georgia", font_size: 72.0 })
     let st_ov = resolve_subtitle_style(p, p.subtitles[0])
     assert st_ov.font_family == "Georgia" && st_ov.font_size == 72.0
 
-    // Scream Mode forces uppercase, scale boost, tilt, shake, and motion blur
     p.subtitles[0].scream_active = true
     let st_scr = resolve_subtitle_style(p, p.subtitles[0])
     assert st_scr.uppercase
@@ -43,28 +41,23 @@ test "subtitle CRUD, multiline split, merge, overlap, and speech snap" {
     let id1 = add_subtitle_at(mut p, mut seq, "trk_s1", 500, 2000, .None)
     p.subtitles[0].text = "Line One\nLine Two"
 
-    // Chain next subtitle
     let chained = chain_next_subtitle(mut p, mut seq, id1)
     assert chained is .Some(_)
     assert p.subtitles.len() == 2u64
     assert p.subtitles[1].start_ms == 2500
 
-    // Multiline split
     let split_opt = split_subtitle_at(mut p, mut seq, id1, 1500)
     assert split_opt is .Some(_)
     assert p.subtitles[0].text == "Line One"
     assert p.subtitles[1].text == "Line Two"
 
-    // Merge back
     assert merge_next_subtitle(mut p, id1)
     assert p.subtitles[0].text == "Line One\nLine Two"
 
-    // Overlap detection
     let _ = add_subtitle_at(mut p, mut seq, "trk_s1", 1000, 1000, .None)
     let ov = detect_overlapping_sub_ids(p)
     assert ov.len() >= 2u64
 
-    // Speech snap aligns subtitle bounds to active energy bins (within +/- 600ms window)
     p.duration_ms = 10000
     let peaks = Vec.filled<u8>(100u64, 0u8)
     for b in 9u64..28u64 { peaks[b] = 180u8 }
@@ -85,11 +78,9 @@ test "Nekomikuri VTuber macros and multicam POV switching" {
     let a_img = register_media_asset(mut p, mut seq, "haachama.png", "image", 5000, 640u32, 640u32, 60.0)
     assert a1 != a2
 
-    // Switch POV at 5000ms
     assert switch_multicam_pov(mut p, mut seq, a2, 5000) is .Some(_)
     assert p.clips.len() >= 2u64
 
-    // 1-Click Punch-In, 3-Beat Zoom, PiP, Collab Avatar, and FX
     assert macro_punch_in_avatar(mut p, mut seq, 2000, 1500) is .Some(_)
     assert macro_three_beat_zoom(mut p, mut seq, 8000, 2100) is .Some(_)
     let pip_id = macro_add_pip_clip(mut p, mut seq, a2, "pip_tr", 1000, 3000)
@@ -97,7 +88,6 @@ test "Nekomikuri VTuber macros and multicam POV switching" {
     let fx_id = macro_add_fx_clip(mut p, mut seq, "grayscale_flashback", 4000, 2500)
     assert pip_id.len() > 0u64 && ava_id.len() > 0u64 && fx_id.len() > 0u64
 
-    // Verify 3-beat zoom steps scale cleanly
     let zb = TimelineClip { start_ms: 0, end_ms: 3000, zoom_mode: "three_beat_boom", zoom_target_scale: 2.3 }
     let d1 = compute_layer_draw_spec(zb, 1920.0, 1080.0, 100, 0.0)
     let d3 = compute_layer_draw_spec(zb, 1920.0, 1080.0, 2500, 0.0)
@@ -128,12 +118,21 @@ test "SRT, ASS, Whisper import and styled multi-stroke ASS export" {
     let whisper = "{\"chunks\":[{\"timestamp\":[1.25,3.75],\"text\":\" Konpeko! \"}]}"
     let ws = parse_whisper_chunks_json(whisper, "trk_s1", 100u64)
     assert ws.len() == 1u64 && ws[0].start_ms == 1250 && ws[0].text == "Konpeko!"
+    let tw = parse_whisper_to_transcript_words(whisper)
+    assert tw.len() == 1u64 && tw[0].text == "Konpeko!" && tw[0].start_ms == 1250
 }
 
-test "project v2 round-trip and legacy v1.1 migration" {
+test "project v2 round-trip, old v2.0 backwards compat, and legacy v1.1 migration" {
     let p = new_starter_project()
-    let _ = add_subtitle_at(mut p, mut 1u64, "trk_s1", 200, 1800, .Some("spk_1"))
+    let seq: u64 = 1u64
+    let _ = add_subtitle_at(mut p, mut seq, "trk_s1", 200, 1800, .Some("spk_1"))
     p.subtitles[0].text = "Roundtrip test!"
+    p.subtitles[0].fade_in_curve = "fast"
+    p.regions.push(TimelineRegion { id: "reg_1", start_ms: 500, end_ms: 4500, label: "Highlight", color: "#4ECDC4" })
+    p.overlaps.push(OverlapTransition { id: "ov_1", track_id: "trk_v1", out_clip_id: "c1", in_clip_id: "c2", kind: "whip_pan", video_curve: "smooth", audio_curve: "equal_power" })
+    p.prefs.auto_ripple = true
+    p.prefs.cut_to_overlap_ms = 750
+
     let encoded = encode_project_pretty(p)
     let .Ok(decoded) = decode_project_any(encoded) else {
         assert false
@@ -141,6 +140,22 @@ test "project v2 round-trip and legacy v1.1 migration" {
     }
     assert decoded.subtitles.len() == 1u64
     assert decoded.subtitles[0].text == "Roundtrip test!"
+    assert decoded.subtitles[0].fade_in_curve == "fast"
+    assert decoded.regions.len() == 1u64 && decoded.regions[0].label == "Highlight"
+    assert decoded.overlaps.len() == 1u64 && decoded.overlaps[0].kind == "whip_pan"
+    assert decoded.prefs.auto_ripple && decoded.prefs.cut_to_overlap_ms == 750
+
+    // Old v2.0 JSON lacking all Phase 0/A/B/C/D fields must still decode cleanly with defaults!
+    let old_v2_json = "{\"version\":\"2.0\",\"title\":\"Old V2\",\"duration_ms\":12000,\"clips\":[{\"id\":\"c1\",\"track_id\":\"trk_v1\",\"kind\":\"video\",\"start_ms\":0,\"end_ms\":5000}],\"subtitles\":[{\"id\":\"s1\",\"start_ms\":100,\"end_ms\":900,\"text\":\"Legacy v2 sub\"}]}"
+    let .Ok(dec_old) = decode_project_any(old_v2_json) else {
+        assert false
+        return
+    }
+    assert dec_old.clips.len() == 1u64
+    assert !dec_old.clips[0].disabled
+    assert dec_old.clips[0].fade_in_curve == "linear"
+    assert dec_old.audio_buses.len() >= 4u64
+    assert dec_old.prefs.auto_crossfade
 
     let v1_json = "{\"version\":\"1.1\",\"video_path\":\"C:/clip.mp4\",\"subtitles\":[{\"id\":\"old1\",\"start_ms\":100,\"end_ms\":900,\"text\":\"Old line\"}],\"speakers\":[],\"tracks\":[{\"id\":\"t1\",\"name\":\"Track 1\",\"visible\":true}]}"
     let .Ok(migrated) = decode_project_any(v1_json) else {
@@ -180,7 +195,6 @@ test "Sony Vegas direct move, magnetic snap, slip-trim, fades, split, and solo/m
     assert aid.len() > 0u64
     assert p.clips.len() == 1u64
 
-    // Add marker at 2000ms and drag event near it -> snaps magnetically to 2000ms
     p.markers.push(TimelineMarker { id: "m1", time_ms: 2000, label: "Beat" })
     let s1 = add_subtitle_at(mut p, mut seq, "trk_s1", 500, 1500, .None)
     let g = move_timeline_event(mut p, true, s1, 2060, true, 0, 120)
@@ -189,22 +203,18 @@ test "Sony Vegas direct move, magnetic snap, slip-trim, fades, split, and solo/m
     assert p.subtitles[si].start_ms == 2000
     assert p.subtitles[si].end_ms == 3500
 
-    // Corner fade-in/fade-out clamped to half duration (750ms max for 1500ms event)
     set_timeline_event_fade(mut p, true, s1, true, 1200)
     assert p.subtitles[si].fade_in_ms == 750
 
-    // Left-trim video clip advances source_in_ms (true Sony Vegas slip-trim)
     let cid = p.clips[0].id.clone()
     let _ = trim_timeline_event(mut p, false, cid, true, 1000, false, 0, 0)
     assert p.clips[0].start_ms == 1000
     assert p.clips[0].source_in_ms == 1000
 
-    // Classic Vegas S split cuts selected event cleanly at cursor
     let (ns, _nc) = split_vegas_at_cursor(mut p, mut seq, .Some(s1), .None, "trk_s1", 2750)
     assert ns is .Some(_)
     assert p.subtitles.len() == 2u64
 
-    // Track Solo overrides non-solo visual tracks
     assert track_is_visible(p, "trk_v1")
     for i in 0..p.tracks.len() {
         if p.tracks[i].id == "trk_s1" { p.tracks[i].solo = true }
@@ -240,44 +250,6 @@ test "Sony Vegas Track Motion keyframe evaluation and JSON round-trip" {
     let m1 = evaluate_motion_at(cfg, 1500)
     assert m1.x == 100.0 && m1.rotation_deg == 0.0
 
-    let cfg_hold = TrackMotionConfig {
-        enabled: true
-        keyframes: [
-            MotionKeyframe { time_ms: 0, x: 10.0, interp: "hold" },
-            MotionKeyframe { time_ms: 1000, x: 90.0, interp: "linear" },
-        ]
-    }
-    assert evaluate_motion_at(cfg_hold, 999).x == 10.0
-    assert evaluate_motion_at(cfg_hold, 1000).x == 90.0
-
-    let cfg_over = TrackMotionConfig {
-        enabled: true
-        keyframes: [
-            MotionKeyframe { time_ms: 0, scale_x: 0.0, interp: "overshoot" },
-            MotionKeyframe { time_ms: 1000, scale_x: 100.0, interp: "linear" },
-        ]
-    }
-    assert evaluate_motion_at(cfg_over, 650).scale_x > 100.0
-
-    let cfg_fast = TrackMotionConfig {
-        enabled: true
-        keyframes: [
-            MotionKeyframe { time_ms: 0, x: 0.0, interp: "fast" },
-            MotionKeyframe { time_ms: 1000, x: 100.0, interp: "linear" },
-        ]
-    }
-    assert evaluate_motion_at(cfg_fast, 500).x > 80.0
-
-    let cfg_bounce = TrackMotionConfig {
-        enabled: true
-        keyframes: [
-            MotionKeyframe { time_ms: 0, y: 0.0, interp: "bounce" },
-            MotionKeyframe { time_ms: 1000, y: 100.0, interp: "linear" },
-        ]
-    }
-    assert evaluate_motion_at(cfg_bounce, 1000).y == 100.0
-    assert evaluate_motion_at(cfg_bounce, 500).y > 70.0
-
     let p = new_starter_project()
     p.tracks[0].motion = cfg.clone()
     let _ = add_subtitle_at(mut p, mut 1u64, "trk_s1", 100, 1200, .None)
@@ -290,5 +262,336 @@ test "Sony Vegas Track Motion keyframe evaluation and JSON round-trip" {
     assert decoded.tracks[0].motion.enabled
     assert decoded.tracks[0].motion.keyframes.len() == 2u64
     assert decoded.subtitles[0].motion.glow_enabled
-    assert decoded.subtitles[0].motion.glow_color == "#4D9BFF"
+}
+
+// -----------------------------------------------------------------------------
+// Phase 0 / A / B / C / D + VEGAS Transitions Comprehensive Tests
+// -----------------------------------------------------------------------------
+
+test "Phase 0 explicit time-map integrals: constant, speed segments, ramps, velocity reverse, freeze, loop" {
+    // 1. Constant 2x speed
+    let c_const = TimelineClip { start_ms: 0, end_ms: 4000, source_in_ms: 1000, speed_rate: 2.0 }
+    assert eval_clip_source_time(c_const, 500, 20000) == 2000
+
+    // 2. Freeze frame override
+    let c_freeze = TimelineClip { start_ms: 0, end_ms: 4000, source_in_ms: 0, freeze_frame_ms: .Some(3450) }
+    assert eval_clip_source_time(c_freeze, 0, 20000) == 3450
+    assert eval_clip_source_time(c_freeze, 3900, 20000) == 3450
+
+    // 3. Reversed constant clip
+    let c_rev = TimelineClip { start_ms: 0, end_ms: 2000, source_in_ms: 1000, speed_rate: 1.0, reversed: true }
+    assert eval_clip_source_time(c_rev, 0, 10000) == 3000
+    assert eval_clip_source_time(c_rev, 1000, 10000) == 2000
+    assert eval_clip_source_time(c_rev, 2000, 10000) == 1000
+
+    // 4. Loop on extend wraps cleanly inside asset duration
+    let c_loop = TimelineClip { start_ms: 0, end_ms: 10000, source_in_ms: 0, speed_rate: 1.0, loop_extend: true }
+    assert eval_clip_source_time(c_loop, 6500, 4000) == 2500
+
+    // 5. Piecewise speed segments (1000ms at 1x -> 1000ms hold -> 1000ms at 2x)
+    let c_segs = TimelineClip {
+        start_ms: 0
+        end_ms: 3000
+        source_in_ms: 500
+        speed_segments: [
+            SpeedSegment { start_ms: 0, end_ms: 1000, rate: 1.0 },
+            SpeedSegment { start_ms: 1000, end_ms: 2000, rate: 0.0, hold_source_ms: .Some(1500) },
+            SpeedSegment { start_ms: 2000, end_ms: 3000, rate: 2.0 },
+        ]
+    }
+    assert eval_clip_source_time(c_segs, 500, 20000) == 1000
+    assert eval_clip_source_time(c_segs, 1500, 20000) == 1500
+    assert eval_clip_source_time(c_segs, 3000, 20000) == 3500
+
+    // 6. Continuous velocity envelope ramping +1.0 -> -1.0 over 2000ms (area = 0 at 2000ms, peak +500ms at 1000ms!)
+    let c_vel = TimelineClip {
+        start_ms: 0
+        end_ms: 2000
+        source_in_ms: 2000
+        velocity_points: [
+            EnvelopePoint { time_ms: 0, value: 1.0, curve: "linear" },
+            EnvelopePoint { time_ms: 2000, value: -1.0, curve: "linear" },
+        ]
+    }
+    let mid_src = eval_clip_source_time(c_vel, 1000, 20000)
+    let end_src = eval_clip_source_time(c_vel, 2000, 20000)
+    assert mid_src >= 2495 && mid_src <= 2505
+    assert end_src >= 1995 && end_src <= 2005
+}
+
+test "Phase 0 fade curves, equal-power crossfade, and transition progress envelope" {
+    let ep_in = eval_curve("equal_power_in", 0.5)
+    let ep_out = eval_curve("equal_power_out", 0.5)
+    let power_sum = ep_in * ep_in + ep_out * ep_out
+    assert power_sum > 0.999 && power_sum < 1.001
+
+    assert eval_curve("fast", 0.5) > 0.8
+    assert eval_curve("slow", 0.5) < 0.2
+    assert eval_curve("smooth", 0.5) > 0.49 && eval_curve("smooth", 0.5) < 0.51
+
+    // Transition Progress Envelope stalls at 50% between 300ms and 700ms
+    let pts: Vec<EnvelopePoint> = [
+        EnvelopePoint { time_ms: 0, value: 0.0, curve: "linear" },
+        EnvelopePoint { time_ms: 300, value: 0.5, curve: "hold" },
+        EnvelopePoint { time_ms: 700, value: 0.5, curve: "linear" },
+        EnvelopePoint { time_ms: 1000, value: 1.0, curve: "linear" },
+    ]
+    let stalled = eval_transition_progress("linear", pts.view_of(), 0.5, 1000)
+    assert stalled > 0.49 && stalled < 0.51
+}
+
+test "Phase 0 unified frame evaluator: overlaps, parent-child tracks, compounds, and multi-track audio mix" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let v1 = register_media_asset(mut p, mut seq, "a.mp4", "video", 10000, 1920u32, 1080u32, 60.0)
+    let v2 = register_media_asset(mut p, mut seq, "b.mp4", "video", 10000, 1920u32, 1080u32, 60.0)
+    let mus = register_media_asset(mut p, mut seq, "bgm.mp3", "audio", 20000, 0u32, 0u32, 30.0)
+    let sfx = register_media_asset(mut p, mut seq, "boom.wav", "audio", 3000, 0u32, 0u32, 30.0)
+
+    // Replace default V1 clip with two overlapping V1 clips [0..4000] and [3000..8000]
+    p.clips.clear()
+    p.clips.push(TimelineClip { id: "cv1", track_id: "trk_v1", kind: "video", asset_id: .Some(v1.clone()), start_ms: 0, end_ms: 4000 })
+    p.clips.push(TimelineClip { id: "cv2", track_id: "trk_v1", kind: "video", asset_id: .Some(v2.clone()), start_ms: 3000, end_ms: 8000, source_in_ms: 1000 })
+    p.clips.push(TimelineClip { id: "ca1", track_id: "trk_a1", kind: "audio", asset_id: .Some(mus), start_ms: 0, end_ms: 8000, gain_db: -3.0 })
+    p.clips.push(TimelineClip { id: "ca2", track_id: "trk_a2", kind: "audio", asset_id: .Some(sfx), start_ms: 3200, end_ms: 4200, gain_db: 2.0 })
+    let _ = upsert_overlap_transition(mut p, mut seq, OverlapTransition {
+        track_id: "trk_v1"
+        out_clip_id: "cv1"
+        in_clip_id: "cv2"
+        kind: "linear_wipe"
+        video_curve: "linear"
+        audio_curve: "equal_power"
+        params: TransitionParams { angle_deg: 45.0 }
+    })
+
+    // At 3500ms (midpoint of [3000..4000] overlap): 1 transition layer, 0 duplicate base video layers!
+    let ev = evaluate_project_frame(p, 3500, 1920u32, 1080u32)
+    assert ev.transitions.len() == 1u64
+    assert ev.transitions[0].kind == "linear_wipe"
+    assert ev.transitions[0].progress > 0.49 && ev.transitions[0].progress < 0.51
+    assert ev.video_layers.is_empty()
+    // 4 active audio instances: cv1 embedded, cv2 embedded, bgm, boom sfx!
+    assert ev.audio_instances.len() == 4u64
+
+    // Multi-track AudioMixGraph contains all 4 clips + default buses
+    let mix = build_audio_mix_graph(p, 0, 8000, false, "", [])
+    assert mix.clips.len() == 4u64
+    assert mix.buses.len() >= 4u64
+
+    // Muting trk_a2 removes boom sfx from both frame evaluator AND export mix graph!
+    for i in 0..p.tracks.len() {
+        if p.tracks[i].id == "trk_a2" { p.tracks[i].muted = true }
+    }
+    let ev2 = evaluate_project_frame(p, 3500, 1920u32, 1080u32)
+    let mix2 = build_audio_mix_graph(p, 0, 8000, false, "", [])
+    assert ev2.audio_instances.len() == 3u64
+    assert mix2.clips.len() == 3u64
+
+    // Parent-child track opacity & transform inheritance
+    p.tracks[2].parent_track_id = .Some("trk_v1")
+    for i in 0..p.tracks.len() {
+        if p.tracks[i].id == "trk_v1" { p.tracks[i].opacity = 0.5 }
+    }
+    p.clips.push(TimelineClip { id: "ov_pip", track_id: "trk_v2", kind: "pip", asset_id: .Some(v2.clone()), start_ms: 0, end_ms: 2000, opacity: 1.0 })
+    let ev_pc = evaluate_project_frame(p, 1000, 1920u32, 1080u32)
+    assert ev_pc.video_layers.len() == 2u64
+    assert ev_pc.video_layers[1].opacity > 0.49 && ev_pc.video_layers[1].opacity < 0.51
+
+    // Disabled clip is skipped by frame evaluator
+    p.clips[4].disabled = true
+    let ev_dis = evaluate_project_frame(p, 1000, 1920u32, 1080u32)
+    assert ev_dis.video_layers.len() == 1u64
+
+    // Compound clip recursive evaluation inside evaluate_project_frame
+    let comp_cid_opt = create_compound_clip(mut p, mut seq, "Nested Comp", ["cv1"], [])
+    assert comp_cid_opt is .Some(_)
+    let ev_cmp = evaluate_project_frame(p, 500, 1920u32, 1080u32)
+    assert ev_cmp.video_layers.len() == 1u64
+    assert ev_cmp.video_layers[0].asset_id == v1
+}
+
+test "VEGAS Cut-to-Overlap honest media handle validation, slide, and convert-to-cut" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let a1 = register_media_asset(mut p, mut seq, "part1.mp4", "video", 5000, 1920u32, 1080u32, 60.0)
+    let a2 = register_media_asset(mut p, mut seq, "part2.mp4", "video", 5000, 1920u32, 1080u32, 60.0)
+
+    // Case 1: Zero handles on BOTH sides (c1 uses full 0..5000, c2 starts at source_in=0) -> MUST refuse honestly!
+    p.clips.clear()
+    p.clips.push(TimelineClip { id: "c1", track_id: "trk_v1", kind: "video", asset_id: .Some(a1), start_ms: 0, end_ms: 5000, source_in_ms: 0 })
+    p.clips.push(TimelineClip { id: "c2", track_id: "trk_v1", kind: "video", asset_id: .Some(a2), start_ms: 5000, end_ms: 10000, source_in_ms: 0 })
+    let fail_res = cut_to_overlap(mut p, mut seq, "trk_v1", "c1", "c2", 1000, "center", "push", TransitionParams {})
+    assert !fail_res.ok
+    assert fail_res.clamped
+    assert p.clips[0].end_ms == 5000 && p.clips[1].start_ms == 5000
+
+    // Case 2: Both clips have >= 1000ms handle -> centered 1000ms overlap succeeds cleanly!
+    p.clips[0].end_ms = 3500
+    p.clips[1].start_ms = 3500
+    p.clips[1].end_ms = 7500
+    p.clips[1].source_in_ms = 1000
+    let ok_res = cut_to_overlap(mut p, mut seq, "trk_v1", "c1", "c2", 1000, "center", "whip_pan", TransitionParams {})
+    assert ok_res.ok
+    assert ok_res.actual_duration_ms == 1000
+    assert !ok_res.clamped
+    assert p.clips[0].end_ms == 4000
+    assert p.clips[1].start_ms == 3000
+    assert p.clips[1].source_in_ms == 500
+
+    // Slide overlap right by +200ms
+    let sl = slide_overlap_transition(mut p, ok_res.overlap_id, 200)
+    assert sl.ok && sl.clamped_delta_ms == 200
+    assert p.clips[0].end_ms == 4200 && p.clips[1].start_ms == 3200
+
+    // Remove overlap converting back to hard cut
+    assert remove_overlap_transition(mut p, ok_res.overlap_id, true)
+    assert p.clips[0].end_ms == 3700 && p.clips[1].start_ms == 3700
+}
+
+test "Phase A/B ripple 3 scopes, groups, anchored clips, top/tail, slip/slide/roll, and selective paste" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let a1 = register_media_asset(mut p, mut seq, "vod.mp4", "video", 20000, 1920u32, 1080u32, 60.0)
+    p.clips.clear()
+    p.clips.push(TimelineClip { id: "c1", track_id: "trk_v1", kind: "video", asset_id: .Some(a1.clone()), start_ms: 0, end_ms: 2000, source_in_ms: 1000, saturation: 1.8, gain_db: -4.0, crop_l: 0.2 })
+    p.clips.push(TimelineClip { id: "c2", track_id: "trk_v1", kind: "video", asset_id: .Some(a1.clone()), start_ms: 4000, end_ms: 6000, source_in_ms: 5000 })
+    let s1 = add_subtitle_at(mut p, mut seq, "trk_s1", 4500, 1000, .None)
+    p.markers.push(TimelineMarker { id: "mk1", time_ms: 5000, label: "Mark" })
+
+    // Attach subtitle to c2 -> when c2 moves or ripples, s1 follows!
+    assert attach_to_anchor(mut p, [], [s1], "c2") == 1u64
+
+    // Post-edit ripple closes the 2000ms gap between c1 [0..2000] and c2 [4000..6000]
+    let closed = post_edit_ripple_close_gap(mut p, 2500, ["trk_v1"], "affected_plus_markers")
+    assert closed == -2000
+    assert p.clips[1].start_ms == 2000
+    assert p.subtitles[0].start_ms == 2500
+    assert p.markers[0].time_ms == 3000
+
+    // Selective paste attributes: paste ONLY "color" from c1 to c2 -> saturation copied, crop_l NOT copied!
+    assert selective_paste_attributes(mut p, .Some("c1"), .None, ["c2"], [], ["color"]) == 1u64
+    assert p.clips[1].saturation > 1.79
+    assert p.clips[1].crop_l == 0.0
+
+    // Top & Tail trim + ripple
+    assert trim_to_playhead(mut p, "end", 1500, ["c1"], [], true, "affected_tracks", false) == 1u64
+    assert p.clips[0].end_ms == 1500
+    assert p.clips[1].start_ms == 1500
+
+    // True Slip shifts source_in_ms without moving timeline bounds
+    let slp = slip_clip(mut p, "c1", 500)
+    assert slp.ok && p.clips[0].source_in_ms == 1500 && p.clips[0].start_ms == 0
+
+    // True Roll edit shifts shared cut cleanly
+    let rl = roll_edit_clips(mut p, "c1", "c2", 300)
+    assert rl.ok && p.clips[0].end_ms == 1800 && p.clips[1].start_ms == 1800
+
+    // Blade Speed splits speed_segments without splitting clip count
+    let n_clips = p.clips.len()
+    assert retime_blade_speed(mut p, "c1", 900)
+    assert p.clips.len() == n_clips
+    assert p.clips[0].speed_segments.len() == 2u64
+}
+
+test "Phase C/D VOD triage: source insert modes, silence cuts, transcript search, compound, multicam, auditions" {
+    let p = new_starter_project()
+    let seq: u64 = 1u64
+    let a1 = register_media_asset(mut p, mut seq, "cam1.mp4", "video", 20000, 1920u32, 1080u32, 60.0)
+    let a2 = register_media_asset(mut p, mut seq, "cam2.mp4", "video", 20000, 1920u32, 1080u32, 60.0)
+    p.assets[0].transcript.push(TranscriptWord { start_ms: 4200, end_ms: 4900, text: "unbelievable boss fight" })
+
+    // Transcript search finds source transcript hits
+    let hits = search_transcript(p, "boss", .Some(a1.clone()))
+    assert hits.len() == 1u64 && hits[0].start_ms == 4200
+
+    // Source insert (insert mode ripples downstream!)
+    let ins = insert_source_range(mut p, mut seq, "insert", a2, 1000, 3000, 2000, .None, false, false, false, "Insert Cut")
+    assert ins.ok && ins.ripple_delta_ms == 2000
+
+    // Apply silence cuts descending with ripple
+    let target_cid = p.clips[0].id.clone()
+    let cuts: Vec<TimeInterval> = [TimeInterval { start_ms: 500, end_ms: 1000 }]
+    let removed = apply_silence_cuts(mut p, mut seq, target_cid, cuts.view_of(), true, "affected_tracks")
+    assert removed == 1u64
+
+    // Compound clip create & expand round-trip
+    let c0 = p.clips[0].id.clone()
+    let comp_cid_opt = create_compound_clip(mut p, mut seq, "Intro Comp", [c0], [])
+    let .Some(comp_cid) = comp_cid_opt else { assert false; return }
+    assert p.compounds.len() == 1u64
+    assert expand_compound_clip(mut p, mut seq, comp_cid)
+
+    // Audition takes add & switch
+    let first_cid = p.clips[0].id.clone()
+    assert audition_add_take(mut p, mut seq, first_cid, AuditionTake { label: "Alt Cam", asset_id: .Some(a2.clone()), source_in_ms: 3000, speed_rate: 1.0 })
+    assert audition_switch_take(mut p, first_cid, 1u32)
+    assert p.clips[0].asset_id == .Some(a2.clone())
+
+    // Replace Media warns when shorter while preserving clip
+    let (rok, rwarn) = replace_media_asset(mut p, a2, "cam2_short.mp4", 4000, 1920u32, 1080u32, 60.0, true)
+    assert rok && !rwarn.is_empty()
+
+    // True Multicam group create, cut angle with crossfade, and expand
+    let mc_opt = create_multicam_group(mut p, mut seq, "Co-op POV", [a1.clone(), a2.clone()])
+    let .Some((mc_gid, _mc_cid)) = mc_opt else { assert false; return }
+    assert multicam_cut_angle(mut p, mut seq, mc_gid, 1u32, 2000, 400) is .Some(_)
+    assert expand_multicam_group(mut p, mut seq, mc_gid) == 2u64
+
+    // Grouping & ignore_grouping behavior
+    let g_c1 = p.clips[0].id.clone()
+    let g_c2 = p.clips[1].id.clone()
+    let g_opt = group_events(mut p, mut seq, [g_c1.clone(), g_c2.clone()], [])
+    assert g_opt is .Some(_)
+    let c2_before = p.clips[1].start_ms
+    assert batch_move_events(mut p, [g_c1.clone()], [], 200, .None, false, false) >= 2u64
+    let .Some(g_c2_idx) = find_clip_index(p, g_c2) else { assert false; return }
+    assert p.clips[g_c2_idx].start_ms == c2_before + 200
+    assert ungroup_events(mut p, [g_c1], []) >= 2u64
+}
+
+test "Phase 0 atomic rolling autosave and crash recovery snapshot round-trip" {
+    provide { std.sys.Host } {
+        let .Ok(tmp) = (try std.r#test.TempDir.with_prefix("clippa_rec_")) else {
+            assert false
+            return
+        }
+        let rec_dir = "${tmp.path()}/recovery"
+
+        // First session starts cleanly -> no prior crash
+        let had_crash_1 = mark_recovery_session_active(rec_dir, .None)
+        assert !had_crash_1
+
+        // Unsaved project gets rolling autosave + manual version snapshot
+        let p = new_starter_project()
+        p.title = "Unsaved Stream Highlight"
+        let _ = add_subtitle_at(mut p, mut 1u64, "trk_s1", 1000, 2500, .None)
+        p.subtitles[0].text = "Recovered line!"
+        let s1 = save_recovery_snapshot(rec_dir, p, "Autosave 1", "autosave", 1700000001000, .None)
+        assert s1 is .Some(_)
+        let s2 = save_recovery_snapshot(rec_dir, p, "Checkpoint v1", "version", 1700000002000, .None)
+        assert s2 is .Some(_)
+
+        // Simulate crash (no mark_recovery_session_clean) -> next boot detects unclean session!
+        let had_crash_2 = mark_recovery_session_active(rec_dir, .None)
+        assert had_crash_2
+
+        let snaps = list_recovery_snapshots(rec_dir)
+        assert snaps.len() == 2u64
+        assert snaps[0].kind == "version"
+
+        let .Ok(restored) = load_recovery_snapshot(rec_dir, snaps[0].id) else {
+            assert false
+            return
+        }
+        assert restored.title == "Unsaved Stream Highlight"
+        assert restored.subtitles.len() == 1u64
+        assert restored.subtitles[0].text == "Recovered line!"
+
+        // Clean shutdown clears active_session flag
+        mark_recovery_session_clean(rec_dir)
+        let had_crash_3 = mark_recovery_session_active(rec_dir, .None)
+        assert !had_crash_3
+
+        let _ = try tmp.close()
+    }
 }

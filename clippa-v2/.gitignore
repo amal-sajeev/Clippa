@@ -1,4 +1,5 @@
 .blood/
+.recovery/
 *.exe
 *.dll
 *.pdb

@@ -221,7 +221,129 @@ pub fn builtin_style_presets() -> Vec<StylePreset> {
     move list
 }
 
-/// Builds a clean, general-purpose Sony Vegas–style starter project with multi-role tracks and 3 speaker profiles.
+/// Built-in delivery render presets (YouTube, Shorts, ProRes Alpha, Audio Stems).
+pub fn builtin_render_presets() -> Vec<UserRenderPreset> {
+    [
+        UserRenderPreset {
+            id: "rpr_yt_1080p60"
+            name: "YouTube 1080p60"
+            category: "Delivery"
+            options: RenderOptions {
+                codec: "libx264"
+                resolution: "1920x1080"
+                width: 1920u32
+                height: 1080u32
+                crf: 18u32
+                preset: "medium"
+                fps: 60u32
+                use_source_fps: false
+                audio_codec: "aac"
+                audio_bitrate: "256k"
+                container: ".mp4"
+            }
+        },
+        UserRenderPreset {
+            id: "rpr_shorts_916"
+            name: "Shorts 9:16 (1080x1920)"
+            category: "Social"
+            options: RenderOptions {
+                codec: "libx264"
+                resolution: "1080x1920"
+                width: 1080u32
+                height: 1920u32
+                crf: 18u32
+                preset: "medium"
+                fps: 60u32
+                use_source_fps: false
+                audio_codec: "aac"
+                audio_bitrate: "192k"
+                container: ".mp4"
+            }
+        },
+        UserRenderPreset {
+            id: "rpr_alpha_prores"
+            name: "Alpha Captions (ProRes 4444)"
+            category: "Overlay"
+            options: RenderOptions {
+                render_mode: "subtitles_only"
+                subs_only_transparent: true
+                codec: "prores_ks"
+                resolution: "1920x1080"
+                width: 1920u32
+                height: 1080u32
+                crf: 12u32
+                preset: "fast"
+                fps: 60u32
+                use_source_fps: true
+                audio_codec: "pcm_s16le"
+                audio_bitrate: "320k"
+                container: ".mov"
+            }
+        },
+        UserRenderPreset {
+            id: "rpr_audio_stems"
+            name: "Audio Mix + Role Stems (WAV)"
+            category: "Audio"
+            options: RenderOptions {
+                audio_only: true
+                export_stems: true
+                stem_roles: ["dialogue", "music", "game", "sfx"]
+                audio_codec: "pcm_s16le"
+                audio_bitrate: "320k"
+                container: ".wav"
+            }
+            export_stems: true
+        },
+    ]
+}
+
+/// Built-in creator EQ & Video FX presets (all editable).
+pub fn builtin_fx_presets() -> Vec<UserFxPreset> {
+    [
+        UserFxPreset {
+            id: "fxp_voice_clarity"
+            name: "Voice Clarity"
+            kind: "eq"
+            eq_bands: [
+                EqBand { enabled: true, filter_type: "high_pass", freq_hz: 85.0, gain_db: 0.0, q: 0.71, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "bell", freq_hz: 260.0, gain_db: -2.8, q: 1.4, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "bell", freq_hz: 3200.0, gain_db: 2.6, q: 1.2, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "high_shelf", freq_hz: 9500.0, gain_db: 1.8, q: 0.71, channel: "stereo" },
+            ]
+        },
+        UserFxPreset {
+            id: "fxp_demud"
+            name: "De-Mud"
+            kind: "eq"
+            eq_bands: [
+                EqBand { enabled: true, filter_type: "high_pass", freq_hz: 100.0, gain_db: 0.0, q: 0.8, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "bell", freq_hz: 220.0, gain_db: -4.5, q: 1.5, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "bell", freq_hz: 420.0, gain_db: -2.5, q: 1.6, channel: "stereo" },
+            ]
+        },
+        UserFxPreset {
+            id: "fxp_telephone"
+            name: "Telephone"
+            kind: "eq"
+            eq_bands: [
+                EqBand { enabled: true, filter_type: "high_pass", freq_hz: 420.0, gain_db: 0.0, q: 1.2, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "bell", freq_hz: 1600.0, gain_db: 5.0, q: 1.5, channel: "stereo" },
+                EqBand { enabled: true, filter_type: "low_pass", freq_hz: 3100.0, gain_db: 0.0, q: 1.2, channel: "stereo" },
+            ]
+        },
+        UserFxPreset {
+            id: "fxp_vhs_retro"
+            name: "Retro VHS"
+            kind: "video_fx"
+            video_fx: [
+                VideoFxNode { id: "vfx_1", kind: "vhs_crt", enabled: true, amount: 0.65, secondary: 0.45 },
+                VideoFxNode { id: "vfx_2", kind: "chromatic_aberration", enabled: true, amount: 0.35, radius: 4.0 },
+            ]
+        },
+    ]
+}
+
+/// Builds a clean, general-purpose Sony Vegas-style starter project with multi-role tracks, buses, and 3 speaker profiles.
 pub fn new_starter_project() -> ProjectData {
     let presets = builtin_style_presets()
     let st_cobalt = presets[1].style.clone()
@@ -237,13 +359,13 @@ pub fn new_starter_project() -> ProjectData {
     ]
 
     let tracks: Vec<Track> = [
-        Track { id: "trk_s1", name: "Titles & Captions", kind: "subtitle", role: "dialogue", style: st_cobalt },
-        Track { id: "trk_s2", name: "On-Screen Labels", kind: "subtitle", role: "sign_tl", style: st_label },
-        Track { id: "trk_v2", name: "Video Overlay (PiP)", kind: "overlay", role: "pip", style: st_def.clone() },
-        Track { id: "trk_v1", name: "Main Video", kind: "video", role: "main_video", style: st_def.clone() },
-        Track { id: "trk_fx", name: "Color & FX Bus", kind: "fx", role: "fx", style: st_def.clone() },
-        Track { id: "trk_a1", name: "Main Audio", kind: "audio", role: "bgm", gain_db: 0.0, auto_duck: false, duck_amount_db: -12.0, style: st_def.clone() },
-        Track { id: "trk_a2", name: "Music & SFX", kind: "audio", role: "sfx", gain_db: -6.0, auto_duck: true, duck_amount_db: -12.0, style: st_def.clone() },
+        Track { id: "trk_s1", name: "Titles & Captions", kind: "subtitle", role: "dialogue", bus_id: "bus_master", style: st_cobalt },
+        Track { id: "trk_s2", name: "On-Screen Labels", kind: "subtitle", role: "sign_tl", bus_id: "bus_master", style: st_label },
+        Track { id: "trk_v2", name: "Video Overlay (PiP)", kind: "overlay", role: "pip", bus_id: "bus_game", style: st_def.clone() },
+        Track { id: "trk_v1", name: "Main Video", kind: "video", role: "dialogue", bus_id: "bus_dialogue", style: st_def.clone() },
+        Track { id: "trk_fx", name: "Color & FX Bus", kind: "fx", role: "fx", bus_id: "bus_master", style: st_def.clone() },
+        Track { id: "trk_a1", name: "Main Audio", kind: "audio", role: "dialogue", bus_id: "bus_dialogue", gain_db: 0.0, auto_duck: false, duck_amount_db: -12.0, style: st_def.clone() },
+        Track { id: "trk_a2", name: "Music & SFX", kind: "audio", role: "music", bus_id: "bus_music", gain_db: -6.0, auto_duck: true, duck_amount_db: -12.0, style: st_def.clone() },
     ]
 
     ProjectData {
@@ -252,5 +374,8 @@ pub fn new_starter_project() -> ProjectData {
         speakers: move speakers
         tracks: move tracks
         default_style: move st_def
+        audio_buses: default_audio_buses()
+        render_presets: builtin_render_presets()
+        fx_presets: builtin_fx_presets()
     }
 }

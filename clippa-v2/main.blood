@@ -67,6 +67,7 @@ priv fn seed_demo_captions(mut s: BackendState) {
     })
     s.project.markers.push(TimelineMarker { id: "mk_1", time_ms: base_t + 1600, label: "Cut Mark" })
     s.project.markers.push(TimelineMarker { id: "mk_2", time_ms: base_t + 7800, label: "Transition" })
+    s.project.regions.push(TimelineRegion { id: "reg_1", start_ms: base_t + 400, end_ms: base_t + 7800, label: "Highlight 01", color: "#4ECDC4" })
     let _ = macro_add_fx_clip(mut s.project, mut s.seq, "frame_vignette", base_t + 8000, 3800)
     s.history.record("Add video clip", s.project)
     s.history.record("Trim caption fade-in", s.project)
@@ -106,13 +107,21 @@ pub fn main() -> u8 {
             return 2u8
         }
 
+        let rec_dir = resolve_recovery_dir()
+        let had_unclean = mark_recovery_session_active(rec_dir, .None)
+
         let state = BackendState {
             project: new_starter_project()
             presets: builtin_style_presets()
             system_fonts: query_system_fonts()
             last_autosave_ns: std.perf.now_ns()
+            recovery_dir: move rec_dir
+            recovery_available: had_unclean
         }
         push_log(mut state, "info", "Studio Ready", "Blood backend on 127.0.0.1:${bound_port}", 0)
+        if had_unclean {
+            push_log(mut state, "info", "Recovery Available", "Unclean previous session detected", 0)
+        }
 
         if open_media_path is .Some(mp) && !mp.is_empty() {
             let _ = load_media_into_backend(mut state, mp, infer_media_kind(mp))
@@ -164,25 +173,26 @@ pub fn main() -> u8 {
 
             if state.export_active {
                 step_export_frame(mut state)
+            } else if state.export_queue_running {
+                advance_export_queue(mut state)
             }
 
             if state.transcribe_running {
                 poll_transcribe_job(mut state)
             }
 
-            // Autosave every 60 seconds when project has a saved path and unsaved edits
+            // Phase 0: Atomic rolling recovery autosave every 60s (even for unsaved new projects!)
             let now_ns = std.perf.now_ns()
             if state.history.dirty && (now_ns - state.last_autosave_ns) >= 60_000_000_000u64 {
-                if state.project_path is .Some(pp) {
-                    let json = encode_project_pretty(state.project)
-                    if (try std.sys.write_text(pp, json)).is_ok() {
-                        state.history.dirty = false
-                    }
+                let wall_ms = std.time.wall_ns() / 1_000_000
+                if save_recovery_snapshot(state.recovery_dir, state.project, "Rolling Autosave", "autosave", wall_ms, state.project_path).is_some() {
+                    state.history.dirty = false
                 }
                 state.last_autosave_ns = now_ns
             }
         }
 
+        mark_recovery_session_clean(state.recovery_dir)
         ClippaNative.export_cancel()
         ClippaNative.transcribe_cancel()
         ClippaNative.http_stop()

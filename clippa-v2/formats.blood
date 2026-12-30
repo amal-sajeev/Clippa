@@ -381,6 +381,7 @@ priv fn is_track_visible(proj: ProjectData, track_id: Option<str>) -> bool {
 priv fn sorted_visible_subs(proj: ProjectData) -> Vec<SubtitleEntry> {
     let vis: Vec<SubtitleEntry> = []
     for sub in proj.subtitles {
+        if sub.disabled { continue }
         if is_track_visible(proj, sub.track_id) {
             vis.push(sub.clone())
         }
@@ -434,7 +435,6 @@ priv fn build_ass_override_tags(st: SubtitleStyle, sub: SubtitleEntry, w: f64, h
     let dur = if sub.end_ms > sub.start_ms { sub.end_ms - sub.start_ms } else { 100 }
     let pos = st.position
 
-    // Custom position or slide transition \move
     let base_x = if pos.custom_x is .Some(cx) { cx * (w / 1920.0) } else { w * 0.5 }
     let base_y = if pos.custom_y is .Some(cy) {
         cy * (h / 1080.0)
@@ -547,7 +547,6 @@ pub fn export_ass_string(proj: ProjectData) -> str {
             "&H80000000"
         }
 
-        // Emit one style per stroke layer
         for si in 0..st.strokes.len() {
             let sk = st.strokes[si]
             let sc = color_to_ass(sk.color, sk.opacity)
@@ -574,7 +573,6 @@ pub fn export_ass_string(proj: ProjectData) -> str {
         let ass_text = display_text.replace("\n", "\\N")
         let tag_block = build_ass_override_tags(st, sub, w.to_f64(), h.to_f64())
 
-        // Layered strokes widest -> narrowest
         let stroke_indices: Vec<u64> = []
         for si in 0..st.strokes.len() {
             stroke_indices.push(si)
@@ -640,6 +638,27 @@ pub fn parse_whisper_chunks_json(raw_json: str, track_id: str, start_id: u64) ->
     move out
 }
 
+/// Parses `insanely-fast-whisper` output JSON into source-relative `TranscriptWord` entries on `MediaAsset`.
+pub fn parse_whisper_to_transcript_words(raw_json: str) -> Vec<TranscriptWord> {
+    let parsed = try std.json.decode<WhisperOutputJson>(raw_json)
+    let .Ok(doc) = parsed else { return [] }
+    let out: Vec<TranscriptWord> = []
+    for ch in doc.chunks {
+        let t = ch.text.trim()
+        if t.is_empty() { continue }
+        let s_sec = if ch.timestamp.len() >= 1 { ch.timestamp[0] ?? 0.0 } else { 0.0 }
+        let e_sec = if ch.timestamp.len() >= 2 { ch.timestamp[1] ?? (s_sec + 2.0) } else { s_sec + 2.0 }
+        let s_ms = std.num.max(0, (s_sec * 1000.0).to_i64())
+        let e_ms = std.num.max(s_ms + 100, (e_sec * 1000.0).to_i64())
+        out.push(TranscriptWord {
+            start_ms: s_ms
+            end_ms: e_ms
+            text: move t
+        })
+    }
+    move out
+}
+
 // -----------------------------------------------------------------------------
 // Project Save/Load & Automatic ClippaClippa v1.0 / v1.1 -> v2.0 Migration
 // -----------------------------------------------------------------------------
@@ -685,6 +704,20 @@ pub fn encode_project_pretty(proj: ProjectData) -> str {
     (try std.json.format_pretty(compact)).ok() ?? compact
 }
 
+/// Ensures decoded projects have required default collections (`tracks`, `audio_buses`, `render_presets`).
+priv fn normalize_loaded_project(mut proj: ProjectData) {
+    if proj.tracks.is_empty() {
+        let starter = new_starter_project()
+        proj.tracks = starter.tracks
+    }
+    if proj.audio_buses.is_empty() {
+        proj.audio_buses = default_audio_buses()
+    }
+    if proj.render_presets.is_empty() {
+        proj.render_presets = builtin_render_presets()
+    }
+}
+
 /// Decodes either a v2.0 `.clippa` file or automatically migrates a legacy v1.0 / v1.1 `.clippa` file.
 pub fn decode_project_any(raw: str) -> Result<ProjectData, str> {
     let trimmed = strip_bom_and_cr(raw).trim()
@@ -693,10 +726,7 @@ pub fn decode_project_any(raw: str) -> Result<ProjectData, str> {
     if !is_v1 {
         let r2 = try std.json.decode<ProjectData>(trimmed)
         if move r2 is .Ok(proj) {
-            if proj.tracks.is_empty() {
-                let starter = new_starter_project()
-                proj.tracks = starter.tracks
-            }
+            normalize_loaded_project(mut proj)
             return .Ok(move proj)
         }
     }
@@ -802,5 +832,8 @@ pub fn decode_project_any(raw: str) -> Result<ProjectData, str> {
         subtitles: move out_subs
         clips: move out_clips
         default_style: leg.default_style
+        audio_buses: default_audio_buses()
+        render_presets: builtin_render_presets()
+        fx_presets: builtin_fx_presets()
     })
 }

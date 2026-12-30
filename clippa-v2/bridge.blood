@@ -133,6 +133,22 @@ pub extern service ClippaNative {
         is_image: u32,
         spec: NativeLayerDraw,
     ) -> u32 = "clippa_native_draw_media_layer"
+    fn draw_media_layer_ex(
+        @ptr path_utf8: [u8], path_len: u64,
+        is_image: u32,
+        spec: NativeLayerDraw,
+        @ptr fx_json: [u8], fx_len: u64,
+    ) -> u32 = "clippa_native_draw_media_layer_ex"
+    fn draw_transition_layer(
+        @ptr out_path: [u8], out_path_len: u64, out_is_image: u32,
+        out_spec: NativeLayerDraw,
+        @ptr out_fx_json: [u8], out_fx_len: u64,
+        @ptr in_path: [u8], in_path_len: u64, in_is_image: u32,
+        in_spec: NativeLayerDraw,
+        @ptr in_fx_json: [u8], in_fx_len: u64,
+        @ptr transition_json: [u8], transition_len: u64,
+        progress: f32,
+    ) -> u32 = "clippa_native_draw_transition_layer"
     fn apply_post_fx(
         vignette_mode: u32, vignette_strength: f32,
         fade_black: f32, fade_white: f32,
@@ -170,9 +186,47 @@ pub extern service ClippaNative {
         audio_start_ms: i64,
         audio_dur_ms: i64,
     ) -> u32 = "clippa_native_export_begin"
+    fn export_begin_mix(
+        @ptr out_path: [u8], out_path_len: u64,
+        @ptr mix_json: [u8], mix_json_len: u64,
+        width: u32, height: u32, fps: u32,
+        @ptr vcodec: [u8], vcodec_len: u64,
+        crf: u32,
+        @ptr preset: [u8], preset_len: u64,
+        @ptr acodec: [u8], acodec_len: u64,
+        @ptr abitrate: [u8], abitrate_len: u64,
+        transparent_alpha: u32,
+        audio_only: u32,
+    ) -> u32 = "clippa_native_export_begin_mix"
     fn export_write_frame(@ptr rgba: [u8], rgba_len: u64) -> u32 = "clippa_native_export_write_frame"
     fn export_finish() -> u32 = "clippa_native_export_finish"
     fn export_cancel() = "clippa_native_export_cancel"
+    // Native VOD analysis & proxy generators
+    fn detect_silence(
+        @ptr path_utf8: [u8], path_len: u64,
+        threshold_db: f32,
+        min_duration_ms: i64,
+        @ptr mut out_json: [u8], out_cap: u64,
+    ) -> u64 = "clippa_native_detect_silence"
+    fn detect_scenes(
+        @ptr path_utf8: [u8], path_len: u64,
+        threshold: f32,
+        @ptr mut out_json: [u8], out_cap: u64,
+    ) -> u64 = "clippa_native_detect_scenes"
+    fn detect_beats(
+        @ptr path_utf8: [u8], path_len: u64,
+        @ptr mut out_json: [u8], out_cap: u64,
+    ) -> u64 = "clippa_native_detect_beats"
+    fn analyze_audio(
+        @ptr path_utf8: [u8], path_len: u64,
+        start_ms: i64, dur_ms: i64,
+        @ptr mut out_json: [u8], out_cap: u64,
+    ) -> u64 = "clippa_native_analyze_audio"
+    fn generate_proxy(
+        @ptr src_path: [u8], src_len: u64,
+        @ptr out_path: [u8], out_len: u64,
+        max_height: u32,
+    ) -> u32 = "clippa_native_generate_proxy"
     fn transcribe_start(
         @ptr video_path: [u8], video_len: u64,
         @ptr lang: [u8], lang_len: u64,
@@ -235,7 +289,7 @@ pub fn query_system_fonts() -> Vec<str> needs { ClippaNative } {
     move out
 }
 
-/// Safe wrapper: opens a native Windows file open dialog (`filter_kind`: 1=Video, 2=Subs, 3=Project, 4=Image, 5=Audio).
+/// Safe wrapper: opens a native Windows file open dialog (`filter_kind`: 1=Video, 2=Subs, 3=Project, 4=Image, 5=Audio, 8=LUT).
 pub fn pick_open_file(title: str, filter_kind: u32) -> Option<str> needs { ClippaNative } {
     let tb = std.bytes.of_str(title)
     let cap: u64 = 4096u64
@@ -270,4 +324,51 @@ pub fn register_http_media(asset_id: str, file_path: str) needs { ClippaNative }
     let ib = std.bytes.of_str(asset_id)
     let pb = std.bytes.of_str(file_path)
     ClippaNative.http_register_media(ib.view_of(), ib.len(), pb.view_of(), pb.len())
+}
+
+/// Safe wrapper: calls native FFmpeg silencedetect returning raw JSON string.
+pub fn native_detect_silence(path: str, threshold_db: f64, min_dur_ms: i64) -> Option<str> needs { ClippaNative } {
+    let pb = std.bytes.of_str(path)
+    let cap: u64 = 262144u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.detect_silence(pb.view_of(), pb.len(), threshold_db.to_f32(), min_dur_ms, mut buf.items.slice_mut(0u64, cap), cap)
+    if n == 0u64 { return .None }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Safe wrapper: calls native FFmpeg scene detector returning raw JSON string.
+pub fn native_detect_scenes(path: str, threshold: f64) -> Option<str> needs { ClippaNative } {
+    let pb = std.bytes.of_str(path)
+    let cap: u64 = 262144u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.detect_scenes(pb.view_of(), pb.len(), threshold.to_f32(), mut buf.items.slice_mut(0u64, cap), cap)
+    if n == 0u64 { return .None }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Safe wrapper: calls native onset/tempo beat detector returning raw JSON string.
+pub fn native_detect_beats(path: str) -> Option<str> needs { ClippaNative } {
+    let pb = std.bytes.of_str(path)
+    let cap: u64 = 262144u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.detect_beats(pb.view_of(), pb.len(), mut buf.items.slice_mut(0u64, cap), cap)
+    if n == 0u64 { return .None }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Safe wrapper: calls native peak & LUFS audio analyzer returning raw JSON string.
+pub fn native_analyze_audio(path: str, start_ms: i64, dur_ms: i64) -> Option<str> needs { ClippaNative } {
+    let pb = std.bytes.of_str(path)
+    let cap: u64 = 16384u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.analyze_audio(pb.view_of(), pb.len(), start_ms, dur_ms, mut buf.items.slice_mut(0u64, cap), cap)
+    if n == 0u64 { return .None }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Safe wrapper: generates an All-I 720p H.264 proxy file at `out_path`.
+pub fn native_generate_proxy(src_path: str, out_path: str, max_height: u32) -> bool needs { ClippaNative } {
+    let sb = std.bytes.of_str(src_path)
+    let ob = std.bytes.of_str(out_path)
+    ClippaNative.generate_proxy(sb.view_of(), sb.len(), ob.view_of(), ob.len(), max_height) != 0u32
 }

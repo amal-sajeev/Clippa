@@ -48,6 +48,9 @@ pub struct StatePayload {
     pub export_status: ExportStatusDto = ExportStatusDto {}
     pub transcribe_status: TranscribeStatusDto = TranscribeStatusDto {}
     pub overlapping_ids: Vec<str> = []
+    pub recovery_available: bool = false
+    pub detected_overlaps: Vec<DetectedOverlap> = []
+    pub active_export_job_id: Option<str> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -153,6 +156,407 @@ pub struct ErrorResp {
     pub error: str = ""
 }
 
+// --- Phase 0 / A / B / C / D + VEGAS Transitions Request & Response DTOs ---
+
+@derive(std.Json, Eq, Show)
+pub struct SaveVersionReq {
+    pub label: str = "Manual Version"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SaveVersionResp {
+    pub ok: bool = false
+    pub snapshot_id: str = ""
+    pub path: str = ""
+    pub created_at_ms: i64 = 0
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RecoveryListResp {
+    pub ok: bool = true
+    pub has_unclean_session: bool = false
+    pub snapshots: Vec<RecoverySnapshotInfo> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RecoveryIdReq {
+    pub id: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BatchEditReq {
+    pub op: str = ""
+    pub clip_ids: Vec<str> = []
+    pub sub_ids: Vec<str> = []
+    pub delta_ms: i64 = 0
+    pub target_track_id: Option<str> = .None
+    pub source_clip_id: Option<str> = .None
+    pub source_sub_id: Option<str> = .None
+    pub categories: Vec<str> = []
+    pub ripple: bool = false
+    pub ripple_scope: str = "affected_tracks"
+    pub ignore_grouping: bool = false
+    pub quantize: bool = true
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BatchEditResp {
+    pub ok: bool = false
+    pub message: str = ""
+    pub affected_count: u64 = 0u64
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RippleReq {
+    pub at_ms: i64 = 0
+    pub delta_ms: i64 = 0
+    pub track_ids: Vec<str> = []
+    pub scope: str = "affected_tracks"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TrimPlayheadReq {
+    pub side: str = "start"
+    pub playhead_ms: i64 = 0
+    pub clip_ids: Vec<str> = []
+    pub sub_ids: Vec<str> = []
+    pub ripple: bool = false
+    pub ripple_scope: str = "affected_tracks"
+    pub ignore_grouping: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SlipSlideRollReq {
+    pub mode: str = "slip"
+    pub clip_id: str = ""
+    pub neighbor_clip_id: Option<str> = .None
+    pub delta_ms: i64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TrimEditResp {
+    pub ok: bool = false
+    pub clamped_delta_ms: i64 = 0
+    pub warning: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TimeStretchReq {
+    pub clip_id: str = ""
+    pub trim_left: bool = false
+    pub new_edge_ms: i64 = 1000
+    pub ripple: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GroupReq {
+    pub op: str = "group"
+    pub clip_ids: Vec<str> = []
+    pub sub_ids: Vec<str> = []
+    pub anchor_clip_id: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GroupResp {
+    pub ok: bool = false
+    pub group_id: str = ""
+    pub message: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RetimeReq {
+    pub op: str = "preset"
+    pub clip_id: str = ""
+    pub at_ms: i64 = 0
+    pub dur_ms: i64 = 1500
+    pub preset: str = "100%"
+    pub speed_segments: Vec<SpeedSegment> = []
+    pub velocity_points: Vec<EnvelopePoint> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OverlapsResp {
+    pub overlaps: Vec<DetectedOverlap> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApplyTransitionReq {
+    pub target: str = "overlap"
+    pub track_id: str = "trk_v1"
+    pub out_clip_id: str = ""
+    pub in_clip_id: str = ""
+    pub clip_id: str = ""
+    pub is_sub: bool = false
+    pub cut_ms: i64 = 0
+    pub duration_ms: i64 = 0
+    pub align: str = ""
+    pub kind: str = "cross_dissolve"
+    pub preset: str = ""
+    pub video_curve: str = "linear"
+    pub audio_curve: str = "equal_power"
+    pub params: TransitionParams = TransitionParams {}
+    pub progress_points: Vec<EnvelopePoint> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CutToOverlapReq {
+    pub track_id: str = "trk_v1"
+    pub out_clip_id: str = ""
+    pub in_clip_id: str = ""
+    pub duration_ms: i64 = 1000
+    pub align: str = "center"
+    pub kind: str = "cross_dissolve"
+    pub params: TransitionParams = TransitionParams {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CutToOverlapResp {
+    pub ok: bool = false
+    pub overlap_id: str = ""
+    pub actual_duration_ms: i64 = 0
+    pub clamped: bool = false
+    pub warning: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RemoveTransitionReq {
+    pub overlap_id: str = ""
+    pub convert_to_cut: bool = false
+    pub clip_id: str = ""
+    pub is_sub: bool = false
+    pub fade_side: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SlideTransitionReq {
+    pub overlap_id: str = ""
+    pub delta_ms: i64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SourceRangeReq {
+    pub op: str = "add"
+    pub asset_id: str = ""
+    pub range: SourceRange = SourceRange {}
+    pub range_id: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SourceInsertReq {
+    pub mode: str = "append"
+    pub asset_id: str = ""
+    pub in_ms: i64 = 0
+    pub out_ms: i64 = 3000
+    pub playhead_ms: i64 = 0
+    pub track_id: Option<str> = .None
+    pub video_only: bool = false
+    pub audio_only: bool = false
+    pub reversed: bool = false
+    pub label: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SourceInsertResp {
+    pub ok: bool = false
+    pub clip_id: str = ""
+    pub audio_clip_id: str = ""
+    pub ripple_delta_ms: i64 = 0
+    pub warning: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RegionReq {
+    pub op: str = "add"
+    pub region_data: TimelineRegion = TimelineRegion {}
+    pub region_id: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TranscriptSearchResp {
+    pub query: str = ""
+    pub hits: Vec<TranscriptHit> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TimelineIndexResp {
+    pub items: Vec<TimelineIndexItem> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SilenceAnalyzeReq {
+    pub asset_id: str = ""
+    pub threshold_db: f64 = -38.0
+    pub min_duration_ms: i64 = 450
+    pub pad_pre_ms: i64 = 90
+    pub pad_post_ms: i64 = 90
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SilenceAnalyzeResp {
+    pub ok: bool = false
+    pub intervals: Vec<TimeInterval> = []
+    pub warning: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApplySilenceCutsReq {
+    pub clip_id: str = ""
+    pub intervals: Vec<TimeInterval> = []
+    pub ripple: bool = true
+    pub ripple_scope: str = "affected_tracks"
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SceneCutItem {
+    pub time_ms: i64 = 0
+    pub score: f64 = 0.0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SceneAnalyzeReq {
+    pub asset_id: str = ""
+    pub threshold: f64 = 0.35
+    pub create_regions: bool = false
+    pub create_subclips: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SceneAnalyzeResp {
+    pub ok: bool = false
+    pub cuts: Vec<SceneCutItem> = []
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BeatAnalyzeReq {
+    pub asset_id: str = ""
+    pub add_markers: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BeatNativeJson {
+    pub bpm: f64 = 0.0
+    pub beats_ms: Vec<i64> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BeatAnalyzeResp {
+    pub ok: bool = false
+    pub bpm: f64 = 0.0
+    pub beats_ms: Vec<i64> = []
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AudioAnalyzeReq {
+    pub asset_id: str = ""
+    pub start_ms: i64 = 0
+    pub dur_ms: i64 = 0
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct AudioAnalyzeResp {
+    pub ok: bool = false
+    pub peak_db: f64 = 0.0
+    pub true_peak_db: f64 = 0.0
+    pub lufs: f64 = -14.0
+    pub channels: u32 = 2u32
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExportQueueReq {
+    pub op: str = "add"
+    pub job: ExportJob = ExportJob {}
+    pub job_id: str = ""
+    pub region_ids: Vec<str> = []
+    pub out_dir: str = ""
+    pub options: RenderOptions = RenderOptions {}
+    pub export_stems: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExportQueueResp {
+    pub ok: bool = false
+    pub message: str = ""
+    pub queue: Vec<ExportJob> = []
+    pub active_job_id: Option<str> = .None
+    pub export_status: ExportStatusDto = ExportStatusDto {}
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CompoundCreateReq {
+    pub name: str = "Compound Clip"
+    pub clip_ids: Vec<str> = []
+    pub sub_ids: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CompoundExpandReq {
+    pub clip_id: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MulticamReq {
+    pub op: str = "create"
+    pub name: str = "Multicam"
+    pub group_id: str = ""
+    pub asset_ids: Vec<str> = []
+    pub clip_id: str = ""
+    pub angle_index: u32 = 0u32
+    pub at_ms: i64 = 0
+    pub crossfade_ms: i64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProxyReq {
+    pub asset_id: str = ""
+    pub max_height: u32 = 720u32
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProxyResp {
+    pub ok: bool = false
+    pub proxy_path: str = ""
+    pub message: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReplaceMediaReq {
+    pub asset_id: str = ""
+    pub new_path: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReplaceMediaResp {
+    pub ok: bool = false
+    pub warning: str = ""
+    pub path: str = ""
+    pub state: StatePayload = StatePayload {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AuditionReq {
+    pub op: str = "add_take"
+    pub clip_id: str = ""
+    pub take: AuditionTake = AuditionTake {}
+    pub take_index: u32 = 0u32
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SavePresetReq {
+    pub kind: str = "render"
+    pub render_preset: UserRenderPreset = UserRenderPreset {}
+    pub fx_preset: UserFxPreset = UserFxPreset {}
+}
+
 /// Complete Blood backend state held in memory across HTTP requests.
 pub struct BackendState {
     pub project: ProjectData = ProjectData {}
@@ -164,9 +568,12 @@ pub struct BackendState {
     pub activity_log: Vec<ActivityLogItem> = []
     pub seq: u64 = 100u64
     pub last_autosave_ns: u64 = 0u64
+    pub recovery_dir: str = ".recovery"
+    pub recovery_available: bool = false
 
-    // Incremental FFmpeg export session
+    // Incremental FFmpeg export session + batch queue
     pub export_active: bool = false
+    pub export_audio_only: bool = false
     pub export_start_ms: i64 = 0
     pub export_fps: u32 = 30u32
     pub export_cur_frame: u64 = 0u64
@@ -175,6 +582,8 @@ pub struct BackendState {
     pub export_out_path: str = ""
     pub export_last_msg: str = ""
     pub export_buf: Vec<u8> = []
+    pub active_export_job_id: Option<str> = .None
+    pub export_queue_running: bool = false
 
     // Async Whisper transcription
     pub transcribe_running: bool = false
@@ -203,6 +612,9 @@ pub fn sync_media_allowlist(s: BackendState) needs { ClippaNative } {
     for ast in s.project.assets {
         if !ast.path.is_empty() {
             register_http_media(ast.id, ast.path)
+        }
+        if ast.proxy_path is .Some(pp) && !pp.is_empty() {
+            register_http_media("${ast.id}_proxy", pp)
         }
     }
 }
@@ -246,6 +658,9 @@ pub fn build_state_payload(s: BackendState) -> StatePayload {
             last_added: s.transcribe_last_added
         }
         overlapping_ids: detect_overlapping_sub_ids(s.project)
+        recovery_available: s.recovery_available
+        detected_overlaps: detect_overlaps(s.project)
+        active_export_job_id: s.active_export_job_id.clone()
     }
 }
 
@@ -264,6 +679,12 @@ pub fn load_media_into_backend(mut s: BackendState, path: str, kind_hint: str) -
 
     s.history.record("Add ${kind_hint}", s.project)
     let aid = register_media_asset(mut s.project, mut s.seq, path, kind_hint, dur, w, h, fps)
+    for i in 0..s.project.assets.len() {
+        if s.project.assets[i].id == aid {
+            s.project.assets[i].has_audio = (info.has_audio != 0u32) || kind_hint == "audio"
+            break
+        }
+    }
     register_http_media(aid, path)
     if kind_hint == "video" {
         s.project.canvas_width = w
@@ -288,6 +709,28 @@ priv fn reply_err(req_id: u64, status: u32, msg: str) needs { ClippaNative } {
     reply_json(req_id, status, std.json.encode(ErrorResp { error: msg.clone() }))
 }
 
+priv fn url_decode_basic(raw: str) -> str {
+    let b: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch = b[i]
+        if ch == '+' {
+            out.push_byte(' ')
+            i += 1u64
+        } else if ch == '%' && i + 2u64 < b.len() {
+            let hi = hex_digit_val(b[i + 1u64])
+            let lo = hex_digit_val(b[i + 2u64])
+            out.push_byte(((hi << 4u32) | lo).to_u8())
+            i += 3u64
+        } else {
+            out.push_byte(ch)
+            i += 1u64
+        }
+    }
+    out.to_str() ?? raw.clone()
+}
+
 priv fn query_param(full_path: str, key: str) -> Option<str> {
     let parts = full_path.split("?")
     if parts.len() < 2u64 { return .None }
@@ -296,7 +739,7 @@ priv fn query_param(full_path: str, key: str) -> Option<str> {
     for pair in pairs {
         if pair.starts_with(prefix) {
             let v: view str = pair[prefix.len()..pair.len()]
-            return .Some(v.to_owned())
+            return .Some(url_decode_basic(v.to_owned()))
         }
     }
     .None
@@ -316,6 +759,30 @@ priv fn find_asset_path_by_id(proj: ProjectData, asset_id: str) -> Option<str> {
     proj.video_path.clone()
 }
 
+priv fn parent_dir_of(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let parts = norm.split("/")
+    if parts.len() <= 1u64 { return "." }
+    let acc = ""
+    for i in 0..(parts.len() - 1u64) {
+        if i > 0u64 { acc.push("/") }
+        acc.push(parts[i])
+    }
+    move acc
+}
+
+priv fn sanitize_filename(raw: str) -> str {
+    let b: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        let ch = b[i]
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == ' '
+        if ok { out.push_byte(ch) } else { out.push_byte('_') }
+    }
+    let res = (out.to_str() ?? "export").trim()
+    if res.is_empty() { "export" } else { move res }
+}
+
 priv fn infer_media_kind(path: str) -> str {
     let lower = path.lower()
     if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") || lower.ends_with(".gif") || lower.ends_with(".bmp") {
@@ -327,6 +794,99 @@ priv fn infer_media_kind(path: str) -> str {
     }
 }
 
+priv fn start_export_session(mut s: BackendState, opts: RenderOptions, out_path: str, job_id: Option<str>) -> bool needs { ClippaNative } {
+    s.render_opts = opts.clone()
+    let fps = if opts.use_source_fps { std.num.max(24u32, s.project.canvas_fps.to_u32()) } else { std.num.clamp(opts.fps, 24u32, 120u32) }
+    let start_ms = if opts.range_only { std.num.max(0, opts.in_ms) } else { 0 }
+    let end_ms = if opts.range_only && opts.out_ms > start_ms {
+        std.num.min(s.project.duration_ms, opts.out_ms)
+    } else {
+        s.project.duration_ms
+    }
+    let dur_ms = std.num.max(500, end_ms - start_ms)
+    let total_frames: u64 = if opts.audio_only { 0u64 } else { std.num.max(1u64, ((dur_ms * fps.to_i64()) / 1000).to_u64()) }
+
+    let stem_dir = if opts.export_stems { parent_dir_of(out_path) } else { "" }
+    let mix_graph = build_audio_mix_graph(s.project, start_ms, start_ms + dur_ms, opts.export_stems, stem_dir, opts.stem_roles)
+    let mix_json = std.json.encode(mix_graph)
+
+    ClippaNative.set_decode_fps(fps)
+    let ob = std.bytes.of_str(out_path)
+    let mb = std.bytes.of_str(mix_json)
+    let vcb = std.bytes.of_str(opts.codec)
+    let prb = std.bytes.of_str(opts.preset)
+    let acb = std.bytes.of_str(opts.audio_codec)
+    let abr = std.bytes.of_str(opts.audio_bitrate)
+
+    let started = ClippaNative.export_begin_mix(
+        ob.view_of(), ob.len(),
+        mb.view_of(), mb.len(),
+        opts.width, opts.height, fps,
+        vcb.view_of(), vcb.len(),
+        opts.crf,
+        prb.view_of(), prb.len(),
+        acb.view_of(), acb.len(),
+        abr.view_of(), abr.len(),
+        if opts.subs_only_transparent { 1u32 } else { 0u32 },
+        if opts.audio_only { 1u32 } else { 0u32 },
+    )
+    if started == 0u32 {
+        push_log(mut s, "err", "Export Failed", "Could not start FFmpeg multi-track mixer", start_ms)
+        return false
+    }
+
+    let buf_sz: u64 = if opts.audio_only { 0u64 } else { opts.width.to_u64() * opts.height.to_u64() * 4u64 }
+    s.export_active = true
+    s.export_audio_only = opts.audio_only
+    s.export_start_ms = start_ms
+    s.export_fps = fps
+    s.export_cur_frame = 0u64
+    s.export_total_frames = total_frames
+    s.export_progress = 0.0
+    s.export_out_path = out_path.clone()
+    s.export_last_msg = if opts.audio_only { "Mixing multi-track audio..." } else { "Rendering ${total_frames} frames..." }
+    s.export_buf = Vec.filled<u8>(buf_sz, 0u8)
+    s.active_export_job_id = job_id.clone()
+    push_log(mut s, "info", "Render Started", "${opts.width}x${opts.height} @ ${fps}fps (${fmt_time_ms(dur_ms)})", start_ms)
+    true
+}
+
+/// Starts the next queued job in `project.export_queue` when the export worker is idle.
+pub fn advance_export_queue(mut s: BackendState) needs { ClippaNative } {
+    if s.export_active || !s.export_queue_running { return }
+    for i in 0..s.project.export_queue.len() {
+        if s.project.export_queue[i].status == "queued" {
+            let job = s.project.export_queue[i].clone()
+            let opts = job.options.clone()
+            opts.export_stems = opts.export_stems || job.export_stems
+            if start_export_session(mut s, opts, job.out_path, .Some(job.id.clone())) {
+                s.project.export_queue[i].status = "running"
+                s.project.export_queue[i].progress = 0.0
+                s.project.export_queue[i].error = ""
+            } else {
+                s.project.export_queue[i].status = "failed"
+                s.project.export_queue[i].error = "Could not start FFmpeg"
+            }
+            return
+        }
+    }
+    s.export_queue_running = false
+    s.active_export_job_id = .None
+}
+
+priv fn mark_active_job_status(mut s: BackendState, status: str, prog: f64, err_msg: str) {
+    if s.active_export_job_id is .Some(jid) {
+        for i in 0..s.project.export_queue.len() {
+            if s.project.export_queue[i].id == jid {
+                s.project.export_queue[i].status = status.clone()
+                s.project.export_queue[i].progress = prog
+                s.project.export_queue[i].error = err_msg.clone()
+                break
+            }
+        }
+    }
+}
+
 /// Dispatches one HTTP `/api/*` request synchronously against `BackendState`.
 pub fn handle_api_request(
     mut s: BackendState,
@@ -334,9 +894,12 @@ pub fn handle_api_request(
     method: str,
     full_path: str,
     body: str,
-) needs { std.sys.Fs, ClippaNative } {
+) needs { std.sys.Fs, std.sys.Clock, ClippaNative } {
     let route = path_without_query(full_path)
 
+    // -------------------------------------------------------------------------
+    // Core Bootstrap / Sync / Undo-Redo / Log
+    // -------------------------------------------------------------------------
     if method == "GET" && (route == "/api/bootstrap" || route == "/api/state") {
         reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
         return
@@ -384,6 +947,89 @@ pub fn handle_api_request(
         return
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 0: Unified Deterministic Frame & Audio Mix Evaluator
+    // -------------------------------------------------------------------------
+    if method == "GET" && route == "/api/eval/frame" {
+        let t_s = query_param(full_path, "time_ms") ?? "0"
+        let w_s = query_param(full_path, "width") ?? "${s.project.canvas_width}"
+        let h_s = query_param(full_path, "height") ?? "${s.project.canvas_height}"
+        let t_ms = (try std.num.parse_i64(t_s)).ok() ?? 0
+        let w = ((try std.num.parse_u64(w_s)).ok() ?? s.project.canvas_width.to_u64()).to_u32()
+        let h = ((try std.num.parse_u64(h_s)).ok() ?? s.project.canvas_height.to_u64()).to_u32()
+        let eval = evaluate_project_frame(s.project, t_ms, std.num.max(64u32, w), std.num.max(64u32, h))
+        reply_json(req_id, 200u32, std.json.encode(eval))
+        return
+    }
+
+    if method == "GET" && route == "/api/eval/audio-mix" {
+        let s_str = query_param(full_path, "start_ms") ?? "0"
+        let e_str = query_param(full_path, "end_ms") ?? "${s.project.duration_ms}"
+        let start_ms = (try std.num.parse_i64(s_str)).ok() ?? 0
+        let end_ms = (try std.num.parse_i64(e_str)).ok() ?? s.project.duration_ms
+        let mix = build_audio_mix_graph(s.project, start_ms, end_ms, false, "", [])
+        reply_json(req_id, 200u32, std.json.encode(mix))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 0: Atomic Rolling Autosave, Save Version & Crash Recovery
+    // -------------------------------------------------------------------------
+    if method == "POST" && route == "/api/project/save-version" {
+        let req = (try std.json.decode<SaveVersionReq>(body)).ok() ?? SaveVersionReq {}
+        let now_ms = std.time.wall_ns() / 1_000_000
+        if save_recovery_snapshot(s.recovery_dir, s.project, req.label, "version", now_ms, s.project_path) is .Some(info) {
+            push_log(mut s, "ok", "Saved Version", "${info.label} (${info.id})", 0)
+            reply_json(req_id, 200u32, std.json.encode(SaveVersionResp {
+                ok: true
+                snapshot_id: info.id
+                path: info.path
+                created_at_ms: info.created_at_ms
+                state: build_state_payload(s)
+            }))
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SaveVersionResp { ok: false, state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "GET" && route == "/api/recovery/list" {
+        let snaps = list_recovery_snapshots(s.recovery_dir)
+        reply_json(req_id, 200u32, std.json.encode(RecoveryListResp {
+            ok: true
+            has_unclean_session: s.recovery_available
+            snapshots: move snaps
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/recovery/restore" {
+        let req = (try std.json.decode<RecoveryIdReq>(body)).ok() ?? RecoveryIdReq {}
+        match load_recovery_snapshot(s.recovery_dir, req.id) {
+            .Ok(proj) => {
+                s.history.record("Restore recovery snapshot", s.project)
+                s.project = move proj
+                s.recovery_available = false
+                sync_media_allowlist(s)
+                push_log(mut s, "ok", "Recovered Snapshot", req.id, 0)
+                reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Recovered snapshot", state: build_state_payload(s) }))
+            },
+            .Err(e) => {
+                reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: e, state: build_state_payload(s) }))
+            },
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/recovery/dismiss" {
+        s.recovery_available = false
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Dismissed", state: build_state_payload(s) }))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // Native File Dialogs (Media, Subs, Project, Save Frame, Pick LUT)
+    // -------------------------------------------------------------------------
     if method == "POST" && route == "/api/dialog/open-media" {
         let req = (try std.json.decode<OpenMediaReq>(body)).ok() ?? OpenMediaReq {}
         let target_opt: Option<str> = if req.path is .Some(p) && !p.is_empty() {
@@ -402,6 +1048,15 @@ pub fn handle_api_request(
                 path: path
                 state: build_state_payload(s)
             }))
+        } else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
+        }
+        return
+    }
+
+    if method == "POST" && route == "/api/dialog/pick-lut" {
+        if pick_open_file("Select 3D LUT (.cube)", 8u32) is .Some(path) {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Selected LUT", path: path, state: build_state_payload(s) }))
         } else {
             reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
         }
@@ -438,7 +1093,7 @@ pub fn handle_api_request(
         if pick_save_file("Export Subtitles", "subtitles.ass", 2u32) is .Some(path) {
             let is_ass = path.ends_with(".ass") || path.ends_with(".ssa")
             let payload = if is_ass { export_ass_string(s.project) } else { export_srt_string(s.project) }
-            if (try std.sys.write_text(path, payload)).is_ok() {
+            if write_atomic_text(path, payload) {
                 push_log(mut s, "ok", "Exported Subtitles", path, 0)
                 reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Exported", path: path, state: build_state_payload(s) }))
             } else {
@@ -459,7 +1114,7 @@ pub fn handle_api_request(
         }
         if target_opt is .Some(path) {
             let json = encode_project_pretty(s.project)
-            if (try std.sys.write_text(path, json)).is_ok() {
+            if write_atomic_text(path, json) {
                 s.project_path = .Some(path.clone())
                 s.history.dirty = false
                 push_log(mut s, "ok", "Project Saved", path, 0)
@@ -517,6 +1172,9 @@ pub fn handle_api_request(
         return
     }
 
+    // -------------------------------------------------------------------------
+    // Editorial Transactions (Legacy + Phase A/B/C/D)
+    // -------------------------------------------------------------------------
     if method == "POST" && route == "/api/edit/action" {
         let req = (try std.json.decode<EditActionReq>(body)).ok() ?? EditActionReq {}
         s.history.record("Edit: ${req.action}", s.project)
@@ -570,6 +1228,639 @@ pub fn handle_api_request(
         return
     }
 
+    if method == "POST" && route == "/api/edit/batch" {
+        let req = (try std.json.decode<BatchEditReq>(body)).ok() ?? BatchEditReq {}
+        s.history.record("Batch ${req.op}", s.project)
+        let count: u64 = 0u64
+        if req.op == "move" || req.op == "nudge" {
+            count = batch_move_events(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of(), req.delta_ms, req.target_track_id, req.ignore_grouping, req.quantize)
+        } else if req.op == "delete" {
+            let scope = if req.ripple_scope.is_empty() { s.project.prefs.ripple_scope.clone() } else { req.ripple_scope.clone() }
+            count = batch_delete_events(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of(), req.ripple || s.project.prefs.auto_ripple, scope, req.ignore_grouping)
+        } else if req.op == "disable" || req.op == "lock" || req.op == "reverse" || req.op == "loop_extend" || req.op == "invert_phase" {
+            let sw = if req.op == "disable" { "disabled" } else if req.op == "lock" { "locked" } else if req.op == "reverse" { "reversed" } else { req.op.clone() }
+            count = batch_toggle_switch(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of(), sw)
+        } else if req.op == "paste_attributes" {
+            count = selective_paste_attributes(mut s.project, req.source_clip_id, req.source_sub_id, req.clip_ids.view_of(), req.sub_ids.view_of(), req.categories.view_of())
+        }
+        if count == 0u64 {
+            let _ = s.history.undo(mut s.project)
+        } else {
+            push_log(mut s, "info", "Batch ${req.op}", "Updated ${count} item(s)", 0)
+        }
+        reply_json(req_id, 200u32, std.json.encode(BatchEditResp {
+            ok: count > 0u64
+            message: if count > 0u64 { "Updated ${count}" } else { "No items modified" }
+            affected_count: count
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/ripple" {
+        let req = (try std.json.decode<RippleReq>(body)).ok() ?? RippleReq {}
+        // Pre-destructive checkpoint before bulk ripple
+        let now_ms = std.time.wall_ns() / 1_000_000
+        let _ = save_recovery_snapshot(s.recovery_dir, s.project, "Pre-Ripple", "pre_op", now_ms, s.project_path)
+        s.history.record("Ripple (${req.scope})", s.project)
+        let scope = if req.scope.is_empty() { s.project.prefs.ripple_scope.clone() } else { req.scope.clone() }
+        let ok = false
+        let msg = "No gap to close"
+        if req.delta_ms == 0 {
+            let closed = post_edit_ripple_close_gap(mut s.project, req.at_ms, req.track_ids.view_of(), scope)
+            if closed != 0 {
+                ok = true
+                msg = "Closed ${(-closed)}ms gap"
+            }
+        } else {
+            let n = apply_ripple(mut s.project, req.at_ms, req.delta_ms, req.track_ids.view_of(), scope)
+            if n > 0u64 {
+                ok = true
+                msg = "Rippled ${n} item(s) by ${req.delta_ms}ms"
+            }
+        }
+        if !ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "info", "Ripple", msg, req.at_ms) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: move msg, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/trim-to-playhead" {
+        let req = (try std.json.decode<TrimPlayheadReq>(body)).ok() ?? TrimPlayheadReq {}
+        s.history.record("Trim ${req.side} to playhead", s.project)
+        let scope = if req.ripple_scope.is_empty() { s.project.prefs.ripple_scope.clone() } else { req.ripple_scope.clone() }
+        let n = trim_to_playhead(mut s.project, req.side, req.playhead_ms, req.clip_ids.view_of(), req.sub_ids.view_of(), req.ripple || s.project.prefs.auto_ripple, scope, req.ignore_grouping)
+        if n == 0u64 { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "info", "Top/Tail Trim", "Trimmed ${n} event(s)", req.playhead_ms) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: n > 0u64, message: if n > 0u64 { "Trimmed ${n}" } else { "No event under playhead" }, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/slip-slide-roll" {
+        let req = (try std.json.decode<SlipSlideRollReq>(body)).ok() ?? SlipSlideRollReq {}
+        s.history.record("${req.mode} edit", s.project)
+        let res = TrimEditResult {}
+        if req.mode == "slip" {
+            res = slip_clip(mut s.project, req.clip_id, req.delta_ms)
+        } else if req.mode == "slide" {
+            res = slide_clip(mut s.project, req.clip_id, req.delta_ms)
+        } else if req.mode == "roll" {
+            if req.neighbor_clip_id is .Some(nid) && !nid.is_empty() {
+                res = roll_edit_clips(mut s.project, req.clip_id, nid, req.delta_ms)
+            } else {
+                res = TrimEditResult { ok: false, warning: "neighbor_clip_id required for roll" }
+            }
+        }
+        if !res.ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "info", "Trim (${req.mode})", "${res.clamped_delta_ms}ms", 0) }
+        reply_json(req_id, 200u32, std.json.encode(TrimEditResp {
+            ok: res.ok
+            clamped_delta_ms: res.clamped_delta_ms
+            warning: res.warning
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/time-stretch" {
+        let req = (try std.json.decode<TimeStretchReq>(body)).ok() ?? TimeStretchReq {}
+        s.history.record("Time stretch clip", s.project)
+        let ok = time_stretch_clip(mut s.project, req.clip_id, req.trim_left, req.new_edge_ms, req.ripple || s.project.prefs.auto_ripple)
+        if !ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "info", "Time Stretch", req.clip_id, req.new_edge_ms) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: if ok { "Stretched" } else { "Failed" }, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/group" {
+        let req = (try std.json.decode<GroupReq>(body)).ok() ?? GroupReq {}
+        s.history.record("Group: ${req.op}", s.project)
+        let ok = false
+        let gid = ""
+        let msg = ""
+        if req.op == "group" {
+            if group_events(mut s.project, mut s.seq, req.clip_ids.view_of(), req.sub_ids.view_of()) is .Some(g) {
+                gid = move g
+                ok = true
+                msg = "Grouped"
+            }
+        } else if req.op == "ungroup" {
+            let n = ungroup_events(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of())
+            ok = n > 0u64
+            msg = "Ungrouped ${n}"
+        } else if req.op == "remove_from_group" {
+            let n = remove_from_group(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of())
+            ok = n > 0u64
+            msg = "Removed ${n}"
+        } else if req.op == "attach" {
+            if req.anchor_clip_id is .Some(aid) {
+                let n = attach_to_anchor(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of(), aid)
+                ok = n > 0u64
+                msg = "Connected ${n}"
+            }
+        } else if req.op == "detach" {
+            let n = detach_from_anchor(mut s.project, req.clip_ids.view_of(), req.sub_ids.view_of())
+            ok = n > 0u64
+            msg = "Detached ${n}"
+        } else if req.op == "link" && req.clip_ids.len() >= 2u64 {
+            ok = link_av_clips(mut s.project, req.clip_ids[0], req.clip_ids[1])
+            msg = if ok { "Linked A/V" } else { "Link failed" }
+        } else if req.op == "unlink" {
+            let n = unlink_av_clips(mut s.project, req.clip_ids.view_of())
+            ok = n > 0u64
+            msg = "Unlinked ${n}"
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(GroupResp { ok: ok, group_id: move gid, message: move msg, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/edit/retime" {
+        let req = (try std.json.decode<RetimeReq>(body)).ok() ?? RetimeReq {}
+        s.history.record("Retime: ${req.op}", s.project)
+        let ok = false
+        if req.op == "blade" {
+            ok = retime_blade_speed(mut s.project, req.clip_id, req.at_ms)
+        } else if req.op == "hold_frame" {
+            ok = retime_insert_hold_frame(mut s.project, req.clip_id, req.at_ms, req.dur_ms)
+        } else if req.op == "preset" || req.op == "reset" || req.op == "reverse" {
+            let p = if req.op == "preset" { req.preset.clone() } else { req.op.clone() }
+            ok = retime_apply_preset(mut s.project, req.clip_id, p, req.at_ms, req.dur_ms)
+        } else if req.op == "set_segments" {
+            if find_clip_index(s.project, req.clip_id) is .Some(i) {
+                s.project.clips[i].speed_segments = req.speed_segments
+                ok = true
+            }
+        } else if req.op == "set_velocity" {
+            if find_clip_index(s.project, req.clip_id) is .Some(i) {
+                s.project.clips[i].velocity_points = req.velocity_points
+                ok = true
+            }
+        }
+        if !ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "info", "Retime", req.op, req.at_ms) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: req.op, state: build_state_payload(s) }))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // VEGAS Transitions & Overlaps
+    // -------------------------------------------------------------------------
+    if method == "GET" && route == "/api/transitions/overlaps" {
+        reply_json(req_id, 200u32, std.json.encode(OverlapsResp { overlaps: detect_overlaps(s.project) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/transitions/apply" {
+        let req = (try std.json.decode<ApplyTransitionReq>(body)).ok() ?? ApplyTransitionReq {}
+        s.history.record("Apply transition: ${req.kind}", s.project)
+        if req.target == "cut" {
+            let res = cut_to_overlap(mut s.project, mut s.seq, req.track_id, req.out_clip_id, req.in_clip_id, req.duration_ms, req.align, req.kind, req.params)
+            if !res.ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "ok", "Transition Applied", "${req.kind} (${res.actual_duration_ms}ms)", req.cut_ms) }
+            reply_json(req_id, 200u32, std.json.encode(CutToOverlapResp {
+                ok: res.ok
+                overlap_id: res.overlap_id
+                actual_duration_ms: res.actual_duration_ms
+                clamped: res.clamped
+                warning: res.warning
+                state: build_state_payload(s)
+            }))
+            return
+        }
+        let ok = false
+        let oid = ""
+        if req.target == "fade_in" || req.target == "fade_out" {
+            let ft = FadeTransition {
+                kind: req.kind.clone()
+                preset: req.preset.clone()
+                curve: req.video_curve.clone()
+                params: req.params.clone()
+                progress_points: req.progress_points.clone()
+            }
+            let d = if req.duration_ms > 0 { req.duration_ms } else { 500 }
+            ok = apply_fade_transition(mut s.project, req.is_sub, req.clip_id, req.target == "fade_in", d, .Some(move ft))
+        } else {
+            oid = upsert_overlap_transition(mut s.project, mut s.seq, OverlapTransition {
+                track_id: req.track_id.clone()
+                out_clip_id: req.out_clip_id.clone()
+                in_clip_id: req.in_clip_id.clone()
+                kind: req.kind.clone()
+                preset: req.preset.clone()
+                video_curve: req.video_curve.clone()
+                audio_curve: req.audio_curve.clone()
+                params: req.params.clone()
+                progress_points: req.progress_points.clone()
+            })
+            ok = !oid.is_empty()
+        }
+        if !ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "ok", "Transition Applied", req.kind, 0) }
+        reply_json(req_id, 200u32, std.json.encode(CutToOverlapResp {
+            ok: ok
+            overlap_id: move oid
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/transitions/cut-to-overlap" {
+        let req = (try std.json.decode<CutToOverlapReq>(body)).ok() ?? CutToOverlapReq {}
+        s.history.record("Cut-to-Overlap (${req.kind})", s.project)
+        let res = cut_to_overlap(mut s.project, mut s.seq, req.track_id, req.out_clip_id, req.in_clip_id, req.duration_ms, req.align, req.kind, req.params)
+        if !res.ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "ok", "Cut-to-Overlap", "${req.kind} (${res.actual_duration_ms}ms)", 0) }
+        reply_json(req_id, 200u32, std.json.encode(CutToOverlapResp {
+            ok: res.ok
+            overlap_id: res.overlap_id
+            actual_duration_ms: res.actual_duration_ms
+            clamped: res.clamped
+            warning: res.warning
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/transitions/remove" {
+        let req = (try std.json.decode<RemoveTransitionReq>(body)).ok() ?? RemoveTransitionReq {}
+        s.history.record("Remove transition", s.project)
+        let ok = if !req.fade_side.is_empty() && !req.clip_id.is_empty() {
+            apply_fade_transition(mut s.project, req.is_sub, req.clip_id, req.fade_side == "fade_in", 0, .None)
+        } else {
+            remove_overlap_transition(mut s.project, req.overlap_id, req.convert_to_cut)
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: if ok { "Removed" } else { "Not found" }, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/transitions/slide" {
+        let req = (try std.json.decode<SlideTransitionReq>(body)).ok() ?? SlideTransitionReq {}
+        s.history.record("Slide transition", s.project)
+        let res = slide_overlap_transition(mut s.project, req.overlap_id, req.delta_ms)
+        if !res.ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(TrimEditResp {
+            ok: res.ok
+            clamped_delta_ms: res.clamped_delta_ms
+            warning: res.warning
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase C: Source Ranges, Source Insert, Regions, Transcript Search, Index, Analysis
+    // -------------------------------------------------------------------------
+    if method == "POST" && route == "/api/source/range" {
+        let req = (try std.json.decode<SourceRangeReq>(body)).ok() ?? SourceRangeReq {}
+        s.history.record("Source range: ${req.op}", s.project)
+        let ok = false
+        let msg = ""
+        if req.op == "delete" {
+            ok = delete_source_range(mut s.project, req.asset_id, req.range_id)
+            msg = if ok { "Deleted" } else { "Not found" }
+        } else {
+            if upsert_source_range(mut s.project, mut s.seq, req.asset_id, req.range) is .Some(rid) {
+                ok = true
+                msg = move rid
+            }
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: move msg, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/source/insert" {
+        let req = (try std.json.decode<SourceInsertReq>(body)).ok() ?? SourceInsertReq {}
+        s.history.record("Source ${req.mode}", s.project)
+        let res = insert_source_range(
+            mut s.project, mut s.seq,
+            req.mode, req.asset_id,
+            req.in_ms, req.out_ms, req.playhead_ms,
+            req.track_id, req.video_only, req.audio_only, req.reversed, req.label,
+        )
+        if !res.ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "ok", "Source ${req.mode}", res.clip_id, req.playhead_ms) }
+        reply_json(req_id, 200u32, std.json.encode(SourceInsertResp {
+            ok: res.ok
+            clip_id: res.clip_id
+            audio_clip_id: res.audio_clip_id
+            ripple_delta_ms: res.ripple_delta_ms
+            warning: res.warning
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/regions" {
+        let req = (try std.json.decode<RegionReq>(body)).ok() ?? RegionReq {}
+        s.history.record("Region: ${req.op}", s.project)
+        let ok = false
+        let msg = ""
+        if req.op == "delete" {
+            ok = delete_region(mut s.project, req.region_id)
+            msg = if ok { "Deleted" } else { "Not found" }
+        } else {
+            msg = upsert_region(mut s.project, mut s.seq, req.region_data)
+            ok = true
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: move msg, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "GET" && route == "/api/transcript/search" {
+        let q = query_param(full_path, "q") ?? ""
+        let aid = query_param(full_path, "asset_id")
+        let hits = search_transcript(s.project, q, aid)
+        reply_json(req_id, 200u32, std.json.encode(TranscriptSearchResp { query: move q, hits: move hits }))
+        return
+    }
+
+    if method == "GET" && route == "/api/timeline/index" {
+        let q = query_param(full_path, "q") ?? ""
+        let k = query_param(full_path, "kind") ?? "all"
+        let r = query_param(full_path, "role") ?? ""
+        let items = query_timeline_index(s.project, q, k, r)
+        reply_json(req_id, 200u32, std.json.encode(TimelineIndexResp { items: move items }))
+        return
+    }
+
+    if method == "POST" && route == "/api/analyze/silence" {
+        let req = (try std.json.decode<SilenceAnalyzeReq>(body)).ok() ?? SilenceAnalyzeReq {}
+        let path_opt = find_asset_path_by_id(s.project, req.asset_id)
+        if path_opt is .Some(fp) && !fp.is_empty() {
+            if native_detect_silence(fp, req.threshold_db, req.min_duration_ms) is .Some(raw_json) {
+                let decoded = (try std.json.decode<Vec<TimeInterval>>(raw_json)).ok() ?? []
+                let padded: Vec<TimeInterval> = []
+                for iv in decoded {
+                    let s_m = iv.start_ms + req.pad_pre_ms
+                    let e_m = iv.end_ms - req.pad_post_ms
+                    if e_m > s_m + 80 {
+                        padded.push(TimeInterval { start_ms: s_m, end_ms: e_m })
+                    }
+                }
+                reply_json(req_id, 200u32, std.json.encode(SilenceAnalyzeResp { ok: true, intervals: move padded }))
+                return
+            }
+        }
+        reply_json(req_id, 200u32, std.json.encode(SilenceAnalyzeResp { ok: false, warning: "Silence analysis unavailable for asset" }))
+        return
+    }
+
+    if method == "POST" && route == "/api/analyze/apply-silence-cuts" {
+        let req = (try std.json.decode<ApplySilenceCutsReq>(body)).ok() ?? ApplySilenceCutsReq {}
+        let now_ms = std.time.wall_ns() / 1_000_000
+        let _ = save_recovery_snapshot(s.recovery_dir, s.project, "Pre-Silence-Cuts", "pre_op", now_ms, s.project_path)
+        s.history.record("Remove silent pauses", s.project)
+        let scope = if req.ripple_scope.is_empty() { s.project.prefs.ripple_scope.clone() } else { req.ripple_scope.clone() }
+        let removed = apply_silence_cuts(mut s.project, mut s.seq, req.clip_id, req.intervals.view_of(), req.ripple, scope)
+        if removed == 0u64 { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "ok", "Silence Cuts", "Removed ${removed} pause(s)", 0) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: removed > 0u64, message: "Removed ${removed} pauses", state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/analyze/scenes" {
+        let req = (try std.json.decode<SceneAnalyzeReq>(body)).ok() ?? SceneAnalyzeReq {}
+        let path_opt = find_asset_path_by_id(s.project, req.asset_id)
+        if path_opt is .Some(fp) && !fp.is_empty() {
+            if native_detect_scenes(fp, req.threshold) is .Some(raw_json) {
+                let cuts = (try std.json.decode<Vec<SceneCutItem>>(raw_json)).ok() ?? []
+                if (req.create_regions || req.create_subclips) && !cuts.is_empty() {
+                    s.history.record("Create scenes", s.project)
+                    let prev_t: i64 = 0
+                    for i in 0..cuts.len() {
+                        let c = cuts[i]
+                        if req.create_regions && c.time_ms > prev_t + 200 {
+                            let _ = upsert_region(mut s.project, mut s.seq, TimelineRegion {
+                                start_ms: prev_t
+                                end_ms: c.time_ms
+                                label: "Scene ${i + 1u64}"
+                                color: "#4D9BFF"
+                            })
+                        }
+                        if req.create_subclips && c.time_ms > prev_t + 200 {
+                            let _ = upsert_source_range(mut s.project, mut s.seq, req.asset_id, SourceRange {
+                                label: "Scene ${i + 1u64}"
+                                kind: "scene"
+                                in_ms: prev_t
+                                out_ms: c.time_ms
+                                color: "#4D9BFF"
+                            })
+                        }
+                        prev_t = c.time_ms
+                    }
+                }
+                reply_json(req_id, 200u32, std.json.encode(SceneAnalyzeResp { ok: true, cuts: move cuts, state: build_state_payload(s) }))
+                return
+            }
+        }
+        reply_json(req_id, 200u32, std.json.encode(SceneAnalyzeResp { ok: false, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/analyze/beats" {
+        let req = (try std.json.decode<BeatAnalyzeReq>(body)).ok() ?? BeatAnalyzeReq {}
+        let path_opt = find_asset_path_by_id(s.project, req.asset_id)
+        if path_opt is .Some(fp) && !fp.is_empty() {
+            if native_detect_beats(fp) is .Some(raw_json) {
+                let bdoc = (try std.json.decode<BeatNativeJson>(raw_json)).ok() ?? BeatNativeJson {}
+                if find_asset_index(s.project, req.asset_id) is .Some(ai) {
+                    s.project.assets[ai].bpm = bdoc.bpm
+                    s.project.assets[ai].beats_ms = bdoc.beats_ms.clone()
+                }
+                if req.add_markers && !bdoc.beats_ms.is_empty() {
+                    s.history.record("Add beat markers", s.project)
+                    for bi in 0..bdoc.beats_ms.len() {
+                        s.project.markers.push(TimelineMarker {
+                            id: next_uid("beat", mut s.seq)
+                            time_ms: bdoc.beats_ms[bi]
+                            label: "Beat ${bi + 1u64}"
+                            color: "#A55EEA"
+                            kind: "beat"
+                        })
+                    }
+                }
+                reply_json(req_id, 200u32, std.json.encode(BeatAnalyzeResp {
+                    ok: true
+                    bpm: bdoc.bpm
+                    beats_ms: bdoc.beats_ms
+                    state: build_state_payload(s)
+                }))
+                return
+            }
+        }
+        reply_json(req_id, 200u32, std.json.encode(BeatAnalyzeResp { ok: false, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/analyze/audio" {
+        let req = (try std.json.decode<AudioAnalyzeReq>(body)).ok() ?? AudioAnalyzeReq {}
+        let path_opt = find_asset_path_by_id(s.project, req.asset_id)
+        if path_opt is .Some(fp) && !fp.is_empty() {
+            if native_analyze_audio(fp, req.start_ms, req.dur_ms) is .Some(raw_json) {
+                let out = (try std.json.decode<AudioAnalyzeResp>(raw_json)).ok() ?? AudioAnalyzeResp {}
+                out.ok = true
+                if find_asset_index(s.project, req.asset_id) is .Some(ai) {
+                    s.project.assets[ai].peak_db = out.peak_db
+                    s.project.assets[ai].lufs = out.lufs
+                    if out.channels > 0u32 { s.project.assets[ai].audio_channels = out.channels }
+                }
+                reply_json(req_id, 200u32, std.json.encode(out))
+                return
+            }
+        }
+        reply_json(req_id, 200u32, std.json.encode(AudioAnalyzeResp { ok: false }))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase D: Compound Clips, Multicam, Proxies, Replace Media, Auditions, Presets
+    // -------------------------------------------------------------------------
+    if method == "POST" && route == "/api/compound/create" {
+        let req = (try std.json.decode<CompoundCreateReq>(body)).ok() ?? CompoundCreateReq {}
+        s.history.record("Create compound clip", s.project)
+        let cid_opt = create_compound_clip(mut s.project, mut s.seq, req.name, req.clip_ids.view_of(), req.sub_ids.view_of())
+        let ok = cid_opt.is_some()
+        if !ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "ok", "Compound Created", req.name, 0) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: cid_opt ?? "Nothing selected", state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/compound/expand" {
+        let req = (try std.json.decode<CompoundExpandReq>(body)).ok() ?? CompoundExpandReq {}
+        s.history.record("Expand compound clip", s.project)
+        let ok = expand_compound_clip(mut s.project, mut s.seq, req.clip_id)
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: if ok { "Expanded" } else { "Not a compound clip" }, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/multicam" {
+        let req = (try std.json.decode<MulticamReq>(body)).ok() ?? MulticamReq {}
+        s.history.record("Multicam: ${req.op}", s.project)
+        let ok = false
+        let msg = ""
+        if req.op == "create" {
+            if create_multicam_group(mut s.project, mut s.seq, req.name, req.asset_ids.view_of()) is .Some((gid, _cid)) {
+                ok = true
+                msg = move gid
+            }
+        } else if req.op == "cut_angle" {
+            if multicam_cut_angle(mut s.project, mut s.seq, req.group_id, req.angle_index, req.at_ms, req.crossfade_ms) is .Some(cid) {
+                ok = true
+                msg = move cid
+            }
+        } else if req.op == "expand" {
+            let n = expand_multicam_group(mut s.project, mut s.seq, req.group_id)
+            ok = n > 0u64
+            msg = "Expanded ${n} angles"
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: move msg, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/media/proxy" {
+        let req = (try std.json.decode<ProxyReq>(body)).ok() ?? ProxyReq {}
+        let .Some(ai) = find_asset_index(s.project, req.asset_id) else {
+            reply_json(req_id, 200u32, std.json.encode(ProxyResp { ok: false, message: "Asset not found", state: build_state_payload(s) }))
+            return
+        }
+        let src = s.project.assets[ai].path.clone()
+        let proxy_dir = "${s.recovery_dir}/proxies"
+        if (try std.sys.Fs.make_dir_all(proxy_dir)).is_err() {
+            push_log(mut s, "err", "Proxy Dir Failed", proxy_dir, 0)
+        }
+        let proxy_out = "${proxy_dir}/${req.asset_id}_proxy.mp4"
+        let max_h = if req.max_height >= 360u32 { req.max_height } else { 720u32 }
+        s.project.assets[ai].proxy_status = "generating"
+        let ok = native_generate_proxy(src, proxy_out, max_h)
+        if ok {
+            s.project.assets[ai].proxy_path = .Some(proxy_out.clone())
+            s.project.assets[ai].proxy_status = "ready"
+            register_http_media("${req.asset_id}_proxy", proxy_out)
+            push_log(mut s, "ok", "Proxy Ready", proxy_out, 0)
+        } else {
+            s.project.assets[ai].proxy_status = "error"
+            push_log(mut s, "err", "Proxy Failed", src, 0)
+        }
+        reply_json(req_id, 200u32, std.json.encode(ProxyResp {
+            ok: ok
+            proxy_path: if ok { proxy_out } else { "" }
+            message: if ok { "Proxy generated" } else { "Proxy generation failed" }
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/media/replace" {
+        let req = (try std.json.decode<ReplaceMediaReq>(body)).ok() ?? ReplaceMediaReq {}
+        let target_opt: Option<str> = if req.new_path is .Some(p) && !p.is_empty() {
+            .Some(p)
+        } else {
+            pick_open_file("Replace Media Asset", 1u32)
+        }
+        let .Some(new_path) = target_opt else {
+            reply_json(req_id, 200u32, std.json.encode(ReplaceMediaResp { ok: false, warning: "Cancelled", state: build_state_payload(s) }))
+            return
+        }
+        let now_ms = std.time.wall_ns() / 1_000_000
+        let _ = save_recovery_snapshot(s.recovery_dir, s.project, "Pre-Replace-Media", "pre_op", now_ms, s.project_path)
+        let pb = std.bytes.of_str(new_path)
+        let info = NativeMediaInfo {}
+        let probed = ClippaNative.probe_media(pb.view_of(), pb.len(), mut info)
+        let dur = if probed != 0u32 && info.duration_ms > 0 { info.duration_ms } else { 0 }
+        let w = if probed != 0u32 { info.width } else { 0u32 }
+        let h = if probed != 0u32 { info.height } else { 0u32 }
+        let fps = if probed != 0u32 && info.fps_milli > 0u32 { info.fps_milli.to_f64() / 1000.0 } else { 0.0 }
+        let has_aud = if probed != 0u32 { info.has_audio != 0u32 } else { true }
+
+        s.history.record("Replace media", s.project)
+        let (ok, warn) = replace_media_asset(mut s.project, req.asset_id, new_path, dur, w, h, fps, has_aud)
+        if ok {
+            sync_media_allowlist(s)
+            push_log(mut s, "ok", "Replaced Media", new_path, 0)
+        } else {
+            let _ = s.history.undo(mut s.project)
+        }
+        reply_json(req_id, 200u32, std.json.encode(ReplaceMediaResp {
+            ok: ok
+            warning: move warn
+            path: new_path
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/audition" {
+        let req = (try std.json.decode<AuditionReq>(body)).ok() ?? AuditionReq {}
+        s.history.record("Audition: ${req.op}", s.project)
+        let ok = false
+        if req.op == "add_take" {
+            ok = audition_add_take(mut s.project, mut s.seq, req.clip_id, req.take)
+        } else if req.op == "switch" {
+            ok = audition_switch_take(mut s.project, req.clip_id, req.take_index)
+        } else if req.op == "remove_take" {
+            ok = audition_remove_take(mut s.project, req.clip_id, req.take_index)
+        } else if req.op == "finalize" {
+            ok = audition_finalize(mut s.project, req.clip_id)
+        }
+        if !ok { let _ = s.history.undo(mut s.project) }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: req.op, state: build_state_payload(s) }))
+        return
+    }
+
+    if method == "POST" && route == "/api/presets/save" {
+        let req = (try std.json.decode<SavePresetReq>(body)).ok() ?? SavePresetReq {}
+        s.history.record("Save ${req.kind} preset", s.project)
+        if req.kind == "fx" {
+            let p = req.fx_preset.clone()
+            if p.id.is_empty() { p.id = next_uid("fxp", mut s.seq) }
+            s.project.fx_presets.push(move p)
+        } else {
+            let p = req.render_preset.clone()
+            if p.id.is_empty() { p.id = next_uid("rpr", mut s.seq) }
+            s.project.render_presets.push(move p)
+        }
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Preset saved", state: build_state_payload(s) }))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // Speech Snap, Presets, Waveforms
+    // -------------------------------------------------------------------------
     if method == "POST" && route == "/api/edit/snap-speech" {
         let req = (try std.json.decode<SnapSpeechReq>(body)).ok() ?? SnapSpeechReq {}
         let ok_snap = false
@@ -614,7 +1905,7 @@ pub fn handle_api_request(
                             break
                         }
                     }
-                    if ok_snap { push_log(mut s, "ok", "Snapped to Speech", "${fmt_time_ms(best_s)} → ${fmt_time_ms(best_e)}", best_s) }
+                    if ok_snap { push_log(mut s, "ok", "Snapped to Speech", "${fmt_time_ms(best_s)} -> ${fmt_time_ms(best_e)}", best_s) }
                 }
             }
         }
@@ -677,14 +1968,22 @@ pub fn handle_api_request(
         return
     }
 
+    // -------------------------------------------------------------------------
+    // Export & Batch Region Export Queue
+    // -------------------------------------------------------------------------
     if method == "POST" && route == "/api/export/start" {
         if s.export_active {
             reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Export already running", state: build_state_payload(s) }))
             return
         }
         let req = (try std.json.decode<ExportStartReq>(body)).ok() ?? ExportStartReq {}
-        s.render_opts = req.render_opts
-        let def_name = if s.render_opts.subs_only_transparent { "captions_alpha.mov" } else { "export${s.render_opts.container}" }
+        let def_name = if req.render_opts.audio_only {
+            "audio_mix.wav"
+        } else if req.render_opts.subs_only_transparent {
+            "captions_alpha.mov"
+        } else {
+            "export${req.render_opts.container}"
+        }
         let out_opt: Option<str> = if req.out_path is .Some(p) && !p.is_empty() {
             .Some(p)
         } else {
@@ -694,56 +1993,13 @@ pub fn handle_api_request(
             reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Cancelled", state: build_state_payload(s) }))
             return
         }
-        let fps = if s.render_opts.use_source_fps { std.num.max(24u32, s.project.canvas_fps.to_u32()) } else { std.num.clamp(s.render_opts.fps, 24u32, 120u32) }
-        let start_ms = if s.render_opts.range_only { std.num.max(0, s.render_opts.in_ms) } else { 0 }
-        let end_ms = if s.render_opts.range_only && s.render_opts.out_ms > start_ms {
-            std.num.min(s.project.duration_ms, s.render_opts.out_ms)
-        } else {
-            s.project.duration_ms
-        }
-        let dur_ms = std.num.max(500, end_ms - start_ms)
-        let total_frames = std.num.max(1u64, ((dur_ms * fps.to_i64()) / 1000).to_u64())
-        let audio_src = s.project.video_path ?? ""
-
-        ClippaNative.set_decode_fps(fps)
-        let ob = std.bytes.of_str(out_path)
-        let ab = std.bytes.of_str(audio_src)
-        let vcb = std.bytes.of_str(s.render_opts.codec)
-        let prb = std.bytes.of_str(s.render_opts.preset)
-        let acb = std.bytes.of_str(s.render_opts.audio_codec)
-        let abr = std.bytes.of_str(s.render_opts.audio_bitrate)
-
-        let started = ClippaNative.export_begin(
-            ob.view_of(), ob.len(),
-            ab.view_of(), ab.len(),
-            s.render_opts.width, s.render_opts.height, fps,
-            vcb.view_of(), vcb.len(),
-            s.render_opts.crf,
-            prb.view_of(), prb.len(),
-            acb.view_of(), acb.len(),
-            abr.view_of(), abr.len(),
-            if s.render_opts.subs_only_transparent { 1u32 } else { 0u32 },
-            if s.project.audio_master.normalize_lufs { 1u32 } else { 0u32 },
-            if s.project.audio_master.scream_compressor { 1u32 } else { 0u32 },
-            start_ms, dur_ms,
-        )
-        if started == 0u32 {
-            push_log(mut s, "err", "Export Failed", "Could not start FFmpeg", start_ms)
-            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Could not start FFmpeg", state: build_state_payload(s) }))
-            return
-        }
-        let buf_sz = s.render_opts.width.to_u64() * s.render_opts.height.to_u64() * 4u64
-        s.export_active = true
-        s.export_start_ms = start_ms
-        s.export_fps = fps
-        s.export_cur_frame = 0u64
-        s.export_total_frames = total_frames
-        s.export_progress = 0.0
-        s.export_out_path = out_path.clone()
-        s.export_last_msg = "Rendering ${total_frames} frames..."
-        s.export_buf = Vec.filled<u8>(buf_sz, 0u8)
-        push_log(mut s, "info", "Render Started", "${s.render_opts.width}x${s.render_opts.height} @ ${fps}fps (${fmt_time_ms(dur_ms)})", start_ms)
-        reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Started", path: out_path, state: build_state_payload(s) }))
+        let ok = start_export_session(mut s, req.render_opts, out_path, .None)
+        reply_json(req_id, 200u32, std.json.encode(SimpleResp {
+            ok: ok
+            message: if ok { "Started" } else { "Could not start FFmpeg" }
+            path: out_path
+            state: build_state_payload(s)
+        }))
         return
     }
 
@@ -762,12 +2018,136 @@ pub fn handle_api_request(
     if method == "POST" && route == "/api/export/cancel" {
         ClippaNative.export_cancel()
         s.export_active = false
+        s.export_queue_running = false
         s.export_last_msg = "Cancelled"
+        mark_active_job_status(mut s, "cancelled", s.export_progress, "Cancelled by user")
+        s.active_export_job_id = .None
         push_log(mut s, "info", "Render Cancelled", "", 0)
         reply_json(req_id, 200u32, std.json.encode(build_state_payload(s)))
         return
     }
 
+    if method == "GET" && route == "/api/export/queue" {
+        reply_json(req_id, 200u32, std.json.encode(ExportQueueResp {
+            ok: true
+            queue: s.project.export_queue.clone()
+            active_job_id: s.active_export_job_id.clone()
+            export_status: ExportStatusDto {
+                active: s.export_active
+                cur_frame: s.export_cur_frame
+                total_frames: s.export_total_frames
+                progress: s.export_progress
+                out_path: s.export_out_path.clone()
+                last_message: s.export_last_msg.clone()
+            }
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    if method == "POST" && route == "/api/export/queue" {
+        let req = (try std.json.decode<ExportQueueReq>(body)).ok() ?? ExportQueueReq {}
+        let ok = true
+        let msg = req.op.clone()
+        if req.op == "add" {
+            let j = req.job.clone()
+            if j.id.is_empty() { j.id = next_uid("job", mut s.seq) }
+            j.status = "queued"
+            s.project.export_queue.push(move j)
+            msg = "Queued job"
+        } else if req.op == "add_regions" {
+            let base_dir = if !req.out_dir.is_empty() {
+                req.out_dir.clone()
+            } else if s.project_path is .Some(pp) {
+                parent_dir_of(pp)
+            } else {
+                "."
+            }
+            let added: u64 = 0u64
+            for reg in s.project.regions {
+                if !req.region_ids.is_empty() && !str_slice_contains(req.region_ids.view_of(), reg.id) { continue }
+                let jopts = req.options.clone()
+                jopts.range_only = true
+                jopts.in_ms = reg.start_ms
+                jopts.out_ms = reg.end_ms
+                jopts.export_stems = jopts.export_stems || req.export_stems
+                let jid = next_uid("job", mut s.seq)
+                let fname = "${sanitize_filename(reg.label)}_${jid}${jopts.container}"
+                s.project.export_queue.push(ExportJob {
+                    id: move jid
+                    label: reg.label.clone()
+                    region_id: .Some(reg.id.clone())
+                    out_path: "${base_dir}/${fname}"
+                    options: move jopts
+                    export_stems: req.export_stems
+                    status: "queued"
+                })
+                added += 1u64
+            }
+            msg = "Queued ${added} region(s)"
+        } else if req.op == "remove" {
+            let keep: Vec<ExportJob> = []
+            for j in s.project.export_queue {
+                if j.id != req.job_id { keep.push(j.clone()) }
+            }
+            s.project.export_queue = move keep
+        } else if req.op == "retry" {
+            for i in 0..s.project.export_queue.len() {
+                if s.project.export_queue[i].id == req.job_id {
+                    s.project.export_queue[i].status = "queued"
+                    s.project.export_queue[i].progress = 0.0
+                    s.project.export_queue[i].error = ""
+                    break
+                }
+            }
+            s.export_queue_running = true
+            advance_export_queue(mut s)
+        } else if req.op == "cancel" {
+            if s.active_export_job_id is .Some(aid) && (req.job_id.is_empty() || aid == req.job_id) {
+                ClippaNative.export_cancel()
+                s.export_active = false
+                mark_active_job_status(mut s, "cancelled", s.export_progress, "Cancelled")
+                s.active_export_job_id = .None
+            } else {
+                for i in 0..s.project.export_queue.len() {
+                    if s.project.export_queue[i].id == req.job_id {
+                        s.project.export_queue[i].status = "cancelled"
+                    }
+                }
+            }
+        } else if req.op == "start_next" {
+            s.export_queue_running = true
+            advance_export_queue(mut s)
+        } else if req.op == "clear_done" {
+            let keep: Vec<ExportJob> = []
+            for j in s.project.export_queue {
+                if j.status != "done" && j.status != "cancelled" { keep.push(j.clone()) }
+            }
+            s.project.export_queue = move keep
+        } else {
+            ok = false
+        }
+        reply_json(req_id, 200u32, std.json.encode(ExportQueueResp {
+            ok: ok
+            message: move msg
+            queue: s.project.export_queue.clone()
+            active_job_id: s.active_export_job_id.clone()
+            export_status: ExportStatusDto {
+                active: s.export_active
+                cur_frame: s.export_cur_frame
+                total_frames: s.export_total_frames
+                progress: s.export_progress
+                out_path: s.export_out_path.clone()
+                last_message: s.export_last_msg.clone()
+            }
+            state: build_state_payload(s)
+        }))
+        return
+    }
+
+    // -------------------------------------------------------------------------
+    // Whisper Transcription & Theme
+    // -------------------------------------------------------------------------
     if method == "POST" && route == "/api/transcribe/start" {
         let .Some(vp) = s.project.video_path else {
             reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Open a video first", state: build_state_payload(s) }))
@@ -820,6 +2200,24 @@ pub fn handle_api_request(
 /// Steps one frame of an active FFmpeg render session (called from main loop).
 pub fn step_export_frame(mut s: BackendState) needs { ClippaNative } {
     if !s.export_active { return }
+
+    if s.export_audio_only || s.export_total_frames == 0u64 {
+        let fin = ClippaNative.export_finish()
+        s.export_active = false
+        s.export_progress = 1.0
+        if fin != 0u32 {
+            s.export_last_msg = "Complete: ${s.export_out_path}"
+            mark_active_job_status(mut s, "done", 1.0, "")
+            push_log(mut s, "ok", "Audio Render Complete", s.export_out_path.clone(), s.export_start_ms)
+        } else {
+            s.export_last_msg = "FFmpeg audio export failed"
+            mark_active_job_status(mut s, "failed", 0.0, s.export_last_msg.clone())
+            push_log(mut s, "err", "Audio Render Failed", s.export_last_msg.clone(), s.export_start_ms)
+        }
+        s.active_export_job_id = .None
+        return
+    }
+
     let t_ms = s.export_start_ms + ((s.export_cur_frame.to_i64() * 1000) / s.export_fps.to_i64())
     let empty_peaks: Vec<u8> = []
     let ok_c = composite_frame_rgba(
@@ -840,22 +2238,29 @@ pub fn step_export_frame(mut s: BackendState) needs { ClippaNative } {
         ClippaNative.export_cancel()
         s.export_active = false
         s.export_last_msg = "Failed at frame ${s.export_cur_frame}"
+        mark_active_job_status(mut s, "failed", s.export_progress, s.export_last_msg.clone())
+        s.active_export_job_id = .None
         push_log(mut s, "err", "Render Failed", s.export_last_msg.clone(), t_ms)
         return
     }
     s.export_cur_frame += 1u64
     s.export_progress = std.f64.clamp(s.export_cur_frame.to_f64() / std.f64.max(s.export_total_frames.to_f64(), 1.0), 0.0, 1.0)
+    mark_active_job_status(mut s, "running", s.export_progress, "")
+
     if s.export_cur_frame >= s.export_total_frames {
         let fin = ClippaNative.export_finish()
         s.export_active = false
         s.export_progress = 1.0
         if fin != 0u32 {
             s.export_last_msg = "Complete: ${s.export_out_path}"
+            mark_active_job_status(mut s, "done", 1.0, "")
             push_log(mut s, "ok", "Render Complete", s.export_out_path.clone(), t_ms)
         } else {
             s.export_last_msg = "FFmpeg exited non-zero"
+            mark_active_job_status(mut s, "failed", 1.0, "FFmpeg exited non-zero")
             push_log(mut s, "err", "Render Failed", "FFmpeg exited non-zero", t_ms)
         }
+        s.active_export_job_id = .None
     }
 }
 
@@ -870,10 +2275,22 @@ pub fn poll_transcribe_job(mut s: BackendState) needs { ClippaNative } {
         s.transcribe_running = false
         let raw = std.text.from_utf8_lossy(tbuf.view_of()[0u64..wrote])
         let subs = parse_whisper_chunks_json(raw, s.transcribe_track_id, s.seq)
+        let words = parse_whisper_to_transcript_words(raw)
         s.seq += subs.len() + 1u64
         s.transcribe_last_added = subs.len()
         s.history.record("Whisper Auto-Transcribe", s.project)
         for e in subs { s.project.subtitles.push(e.clone()) }
+        // Populate source-relative transcript index on matching primary video asset
+        if !words.is_empty() {
+            if s.project.video_path is .Some(vp) {
+                for ai in 0..s.project.assets.len() {
+                    if s.project.assets[ai].path == vp {
+                        s.project.assets[ai].transcript = words.clone()
+                        break
+                    }
+                }
+            }
+        }
         s.transcribe_status = "Added ${subs.len()} captions"
         push_log(mut s, "ok", "Whisper Complete", s.transcribe_status.clone(), 0)
     } else if st == 3u32 {

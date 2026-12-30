@@ -69,7 +69,7 @@ pub struct EffectConfig {
     pub directional_blur_angle: f64 = 0.0
 }
 
-/// Continuous procedural kinetic motion (Scream shake, raspy duck wobble, heartbeat pulse, wave).
+/// Continuous procedural kinetic motion (Scream shake, wobble, pulse, wave).
 @derive(std.Json, Eq, Show)
 pub struct KineticConfig {
     pub shake_amp_x: f64 = 0.0
@@ -125,7 +125,7 @@ pub struct StylePreset {
     pub style: SubtitleStyle = SubtitleStyle {}
 }
 
-/// Single keyframe in a Sony Vegas–style Track Motion timeline.
+/// Single keyframe in a Sony Vegas-style Track Motion timeline.
 @derive(std.Json, Eq, Show)
 pub struct MotionKeyframe {
     pub time_ms: i64 = 0
@@ -142,7 +142,7 @@ pub struct MotionKeyframe {
     pub interp: str = "smooth"
 }
 
-/// Sony Vegas–style Track Motion transform, keyframe track, 2D shadow, and 2D glow.
+/// Sony Vegas-style Track Motion transform, keyframe track, 2D shadow, and 2D glow.
 @derive(std.Json, Eq, Show)
 pub struct TrackMotionConfig {
     pub enabled: bool = false
@@ -161,6 +161,262 @@ pub struct TrackMotionConfig {
     pub glow_blur: f64 = 14.0
 }
 
+// -----------------------------------------------------------------------------
+// Phase 0 / A / B / C / D + VEGAS Transitions Data Model
+// -----------------------------------------------------------------------------
+
+/// Piecewise speed segment inside a clip's local timeline (`rate == 0.0` hold, `< 0.0` reverse).
+@derive(std.Json, Eq, Show)
+pub struct SpeedSegment {
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 1000
+    pub rate: f64 = 1.0
+    pub ramp_in_ms: i64 = 0
+    pub ramp_out_ms: i64 = 0
+    pub hold_source_ms: Option<i64> = .None
+    pub label: str = ""
+}
+
+/// Generic envelope / automation point (velocity, volume dB, stereo pan, transition progress, FX keyframes).
+@derive(std.Json, Eq, Show)
+pub struct EnvelopePoint {
+    pub time_ms: i64 = 0
+    pub value: f64 = 0.0
+    pub curve: str = "linear"
+}
+
+/// Single band of the 8-band Modern Parametric EQ.
+@derive(std.Json, Eq, Show)
+pub struct EqBand {
+    pub enabled: bool = true
+    pub filter_type: str = "bell"
+    pub freq_hz: f64 = 1000.0
+    pub gain_db: f64 = 0.0
+    pub q: f64 = 1.0
+    pub channel: str = "stereo"
+}
+
+/// Non-destructive reorderable audio FX processor node (clip, track, or bus level).
+@derive(std.Json, Eq, Show)
+pub struct AudioFxNode {
+    pub id: str = ""
+    pub kind: str = "compressor"
+    pub enabled: bool = true
+    pub wet: f64 = 1.0
+    pub threshold_db: f64 = -18.0
+    pub ratio: f64 = 4.0
+    pub attack_ms: f64 = 10.0
+    pub hold_ms: f64 = 50.0
+    pub release_ms: f64 = 120.0
+    pub knee_db: f64 = 6.0
+    pub makeup_db: f64 = 0.0
+    pub range_db: f64 = -60.0
+    pub ceiling_db: f64 = -1.0
+    pub room_size: f64 = 0.4
+    pub decay_s: f64 = 1.4
+    pub damping: f64 = 0.5
+    pub pre_delay_ms: f64 = 15.0
+    pub delay_ms: f64 = 250.0
+    pub feedback: f64 = 0.35
+    pub drive: f64 = 0.5
+    pub bits: u32 = 8u32
+    pub downsample: u32 = 4u32
+    pub freq_hz: f64 = 90.0
+    pub amount: f64 = 0.5
+}
+
+/// Typed parameters for all 17 VEGAS transitions.
+@derive(std.Json, Eq, Show)
+pub struct TransitionParams {
+    pub direction: str = "left"
+    pub angle_deg: f64 = 0.0
+    pub feather: f64 = 0.05
+    pub border_width: f64 = 0.0
+    pub border_color: str = "#FFFFFF"
+    pub flash_color: str = "#FFFFFF"
+    pub intensity: f64 = 0.65
+    pub shape: str = "circle"
+    pub reverse: bool = false
+}
+
+/// Single-clip or subtitle fade-in/fade-out stylized transition descriptor.
+@derive(std.Json, Eq, Show)
+pub struct FadeTransition {
+    pub kind: str = "none"
+    pub preset: str = ""
+    pub curve: str = "linear"
+    pub params: TransitionParams = TransitionParams {}
+    pub progress_points: Vec<EnvelopePoint> = []
+}
+
+/// Explicit paired same-track overlap transition descriptor (VEGAS overlap transitions).
+@derive(std.Json, Eq, Show)
+pub struct OverlapTransition {
+    pub id: str = ""
+    pub track_id: str = ""
+    pub out_clip_id: str = ""
+    pub in_clip_id: str = ""
+    pub kind: str = "cross_dissolve"
+    pub preset: str = ""
+    pub video_curve: str = "linear"
+    pub audio_curve: str = "equal_power"
+    pub params: TransitionParams = TransitionParams {}
+    pub progress_points: Vec<EnvelopePoint> = []
+}
+
+/// Single card in a stackable clip or track Video FX chain.
+@derive(std.Json, Eq, Show)
+pub struct VideoFxNode {
+    pub id: str = ""
+    pub kind: str = ""
+    pub enabled: bool = true
+    pub pre_crop: bool = false
+    pub amount: f64 = 0.5
+    pub radius: f64 = 8.0
+    pub angle_deg: f64 = 0.0
+    pub center_x: f64 = 0.5
+    pub center_y: f64 = 0.5
+    pub color: str = "#FFFFFF"
+    pub secondary: f64 = 0.0
+    pub mode: str = ""
+    pub keyframes: Vec<EnvelopePoint> = []
+}
+
+/// Single color wheel offset (Global, Shadows, Midtones, Highlights).
+@derive(Copy, std.Json, Eq, Show)
+pub struct ColorWheelValue {
+    pub r: f64 = 0.0
+    pub g: f64 = 0.0
+    pub b: f64 = 0.0
+    pub luma: f64 = 0.0
+    pub sat: f64 = 1.0
+}
+
+/// Four-way color wheels & white balance config.
+@derive(Copy, std.Json, Eq, Show)
+pub struct ColorWheelsConfig {
+    pub enabled: bool = false
+    pub global: ColorWheelValue = ColorWheelValue {}
+    pub shadows: ColorWheelValue = ColorWheelValue {}
+    pub midtones: ColorWheelValue = ColorWheelValue {}
+    pub highlights: ColorWheelValue = ColorWheelValue {}
+    pub temperature: f64 = 0.0
+    pub tint: f64 = 0.0
+}
+
+/// Single control point on a normalized 0..1 luma/RGB curve.
+@derive(Copy, std.Json, Eq, Show)
+pub struct CurvePoint {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// Luma + RGB tone curves config.
+@derive(std.Json, Eq, Show)
+pub struct ColorCurvesConfig {
+    pub enabled: bool = false
+    pub luma: Vec<CurvePoint> = []
+    pub red: Vec<CurvePoint> = []
+    pub green: Vec<CurvePoint> = []
+    pub blue: Vec<CurvePoint> = []
+}
+
+/// Vertex / Bezier control point for polygon masks (normalized 0..1).
+@derive(Copy, std.Json, Eq, Show)
+pub struct MaskPoint {
+    pub x: f64 = 0.5
+    pub y: f64 = 0.5
+    pub in_x: f64 = 0.0
+    pub in_y: f64 = 0.0
+    pub out_x: f64 = 0.0
+    pub out_y: f64 = 0.0
+}
+
+/// Shape or Bezier mask attached to a video/overlay clip.
+@derive(std.Json, Eq, Show)
+pub struct ClipMaskConfig {
+    pub enabled: bool = false
+    pub shape: str = "rect"
+    pub x: f64 = 0.5
+    pub y: f64 = 0.5
+    pub w: f64 = 0.5
+    pub h: f64 = 0.5
+    pub rotation_deg: f64 = 0.0
+    pub feather: f64 = 0.02
+    pub invert: bool = false
+    pub apply_to_fx_only: bool = false
+    pub points: Vec<MaskPoint> = []
+}
+
+/// Four-corner perspective pin homography target (normalized 0..1).
+@derive(Copy, std.Json, Eq, Show)
+pub struct CornerPinConfig {
+    pub enabled: bool = false
+    pub tl_x: f64 = 0.0
+    pub tl_y: f64 = 0.0
+    pub tr_x: f64 = 1.0
+    pub tr_y: f64 = 0.0
+    pub bl_x: f64 = 0.0
+    pub bl_y: f64 = 1.0
+    pub br_x: f64 = 1.0
+    pub br_y: f64 = 1.0
+}
+
+/// Normalized framing rectangle for Ken Burns start/end boxes.
+@derive(Copy, std.Json, Eq, Show)
+pub struct KenBurnsRect {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 1.0
+    pub h: f64 = 1.0
+}
+
+/// Explicit Ken Burns paired start/end framing boxes.
+@derive(std.Json, Eq, Show)
+pub struct KenBurnsConfig {
+    pub enabled: bool = false
+    pub start_rect: KenBurnsRect = KenBurnsRect {}
+    pub end_rect: KenBurnsRect = KenBurnsRect { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }
+    pub easing: str = "smooth"
+}
+
+/// Alternate clip pick inside an FCP-style Audition container.
+@derive(std.Json, Eq, Show)
+pub struct AuditionTake {
+    pub id: str = ""
+    pub label: str = "Take"
+    pub asset_id: Option<str> = .None
+    pub source_in_ms: i64 = 0
+    pub speed_rate: f64 = 1.0
+    pub gain_db: f64 = 0.0
+    pub notes: str = ""
+}
+
+/// Source-relative logged range on a `MediaAsset` (favorite, reject, subclip, review, scene).
+@derive(std.Json, Eq, Show)
+pub struct SourceRange {
+    pub id: str = ""
+    pub label: str = ""
+    pub kind: str = "favorite"
+    pub in_ms: i64 = 0
+    pub out_ms: i64 = 1000
+    pub reversed: bool = false
+    pub audio_only: bool = false
+    pub video_only: bool = false
+    pub color: str = "#4ECDC4"
+    pub notes: str = ""
+    pub tags: Vec<str> = []
+}
+
+/// Source-relative searchable transcript word/chunk on a `MediaAsset`.
+@derive(std.Json, Eq, Show)
+pub struct TranscriptWord {
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 0
+    pub text: str = ""
+    pub speaker: str = ""
+}
+
 /// Single subtitle / caption event on a subtitle track.
 @derive(std.Json, Eq, Show)
 pub struct SubtitleEntry {
@@ -177,6 +433,15 @@ pub struct SubtitleEntry {
     pub fade_in_ms: i64 = 0
     pub fade_out_ms: i64 = 0
     pub motion: TrackMotionConfig = TrackMotionConfig {}
+    pub disabled: bool = false
+    pub locked: bool = false
+    pub group_id: Option<str> = .None
+    pub anchor_clip_id: Option<str> = .None
+    pub anchor_offset_ms: i64 = 0
+    pub fade_in_curve: str = "smooth"
+    pub fade_out_curve: str = "smooth"
+    pub fade_in_transition: Option<FadeTransition> = .None
+    pub fade_out_transition: Option<FadeTransition> = .None
 }
 
 /// Named speaker / voice style profile (assignable via keys 1-9).
@@ -205,6 +470,18 @@ pub struct Track {
     pub duck_amount_db: f64 = -12.0
     pub style: SubtitleStyle = SubtitleStyle {}
     pub motion: TrackMotionConfig = TrackMotionConfig {}
+    pub parent_track_id: Option<str> = .None
+    pub bus_id: str = "bus_master"
+    pub subrole: str = ""
+    pub pan: f64 = 0.0
+    pub height_px: u32 = 0u32
+    pub volume_points: Vec<EnvelopePoint> = []
+    pub pan_points: Vec<EnvelopePoint> = []
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBand> = []
+    pub audio_fx: Vec<AudioFxNode> = []
+    pub fx_chain: Vec<VideoFxNode> = []
+    pub opacity: f64 = 1.0
 }
 
 /// Source media item in the Multi-POV Media & Asset Bin.
@@ -223,9 +500,19 @@ pub struct MediaAsset {
     pub avatar_rect_y: f64 = 0.36
     pub avatar_rect_w: f64 = 0.28
     pub avatar_rect_h: f64 = 0.64
+    pub has_audio: bool = true
+    pub audio_channels: u32 = 2u32
+    pub proxy_path: Option<str> = .None
+    pub proxy_status: str = "none"
+    pub source_ranges: Vec<SourceRange> = []
+    pub transcript: Vec<TranscriptWord> = []
+    pub beats_ms: Vec<i64> = []
+    pub bpm: f64 = 0.0
+    pub peak_db: f64 = 0.0
+    pub lufs: f64 = -14.0
 }
 
-/// NLE clip on a Video, Overlay/PiP/Avatar, Adjustment FX, or Audio/SFX track.
+/// NLE clip on a Video, Overlay/PiP/Avatar, Adjustment FX, Compound, or Audio/SFX track.
 @derive(std.Json, Eq, Show)
 pub struct TimelineClip {
     pub id: str = ""
@@ -278,6 +565,46 @@ pub struct TimelineClip {
     pub gain_db: f64 = 0.0
     pub fade_in_ms: i64 = 15
     pub fade_out_ms: i64 = 15
+    // Phase 0/A/B/C/D + VEGAS Transitions extensions (all defaulted for v2.0 backwards compatibility)
+    pub speed_segments: Vec<SpeedSegment> = []
+    pub velocity_points: Vec<EnvelopePoint> = []
+    pub reversed: bool = false
+    pub loop_extend: bool = false
+    pub freeze_frame_ms: Option<i64> = .None
+    pub resample_mode: str = "off"
+    pub disabled: bool = false
+    pub locked: bool = false
+    pub invert_phase: bool = false
+    pub group_id: Option<str> = .None
+    pub anchor_clip_id: Option<str> = .None
+    pub anchor_offset_ms: i64 = 0
+    pub linked_clip_id: Option<str> = .None
+    pub fade_in_curve: str = "linear"
+    pub fade_out_curve: str = "linear"
+    pub fade_in_transition: Option<FadeTransition> = .None
+    pub fade_out_transition: Option<FadeTransition> = .None
+    pub audio_channel_mode: str = "stereo"
+    pub pitch_semitones: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub volume_points: Vec<EnvelopePoint> = []
+    pub pan_points: Vec<EnvelopePoint> = []
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBand> = []
+    pub audio_fx: Vec<AudioFxNode> = []
+    pub fx_chain: Vec<VideoFxNode> = []
+    pub color_wheels: ColorWheelsConfig = ColorWheelsConfig {}
+    pub color_curves: ColorCurvesConfig = ColorCurvesConfig {}
+    pub lut_path: Option<str> = .None
+    pub lut_strength: f64 = 1.0
+    pub mask: ClipMaskConfig = ClipMaskConfig {}
+    pub corner_pin: CornerPinConfig = CornerPinConfig {}
+    pub ken_burns: KenBurnsConfig = KenBurnsConfig {}
+    pub audition_takes: Vec<AuditionTake> = []
+    pub active_take: u32 = 0u32
+    pub compound_id: Option<str> = .None
+    pub multicam_group_id: Option<str> = .None
+    pub motion_blur_shutter: f64 = 0.0
+    pub lock_envelopes: bool = true
 }
 
 /// Named marker on the timeline ruler (`M`).
@@ -287,9 +614,75 @@ pub struct TimelineMarker {
     pub time_ms: i64 = 0
     pub label: str = "Marker"
     pub color: str = "#E94560"
+    pub notes: str = ""
+    pub status: str = "todo"
+    pub kind: str = "marker"
 }
 
-/// Broadcast loudness & VTuber scream-protection audio chain settings.
+/// Named colored in/out range on the timeline ruler (`R`) for highlights & batch export.
+@derive(std.Json, Eq, Show)
+pub struct TimelineRegion {
+    pub id: str = ""
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 5000
+    pub label: str = "Region"
+    pub color: str = "#4ECDC4"
+    pub notes: str = ""
+    pub status: str = "todo"
+}
+
+/// Audio submix bus with optional sidechain ducking, EQ, and audio FX chain.
+@derive(std.Json, Eq, Show)
+pub struct AudioBus {
+    pub id: str = ""
+    pub name: str = "Master"
+    pub role: str = "master"
+    pub gain_db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub muted: bool = false
+    pub solo: bool = false
+    pub sidechain_source_bus_id: Option<str> = .None
+    pub duck_threshold_db: f64 = -26.0
+    pub duck_amount_db: f64 = -10.0
+    pub duck_attack_ms: f64 = 25.0
+    pub duck_release_ms: f64 = 280.0
+    pub duck_ratio: f64 = 4.0
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBand> = []
+    pub audio_fx: Vec<AudioFxNode> = []
+}
+
+/// Nested / compound timeline sequence reusable as a single clip on the main timeline.
+@derive(std.Json, Eq, Show)
+pub struct CompoundClip {
+    pub id: str = ""
+    pub name: str = "Compound Clip"
+    pub duration_ms: i64 = 5000
+    pub tracks: Vec<Track> = []
+    pub clips: Vec<TimelineClip> = []
+    pub subtitles: Vec<SubtitleEntry> = []
+    pub overlaps: Vec<OverlapTransition> = []
+}
+
+/// Single synchronized camera angle inside a `MulticamGroup`.
+@derive(std.Json, Eq, Show)
+pub struct MulticamAngle {
+    pub asset_id: str = ""
+    pub label: str = "Angle 1"
+    pub sync_offset_ms: i64 = 0
+    pub audio_enabled: bool = true
+}
+
+/// Synchronized multi-angle camera group for live tiled POV switching.
+@derive(std.Json, Eq, Show)
+pub struct MulticamGroup {
+    pub id: str = ""
+    pub name: str = "Multicam Group"
+    pub angles: Vec<MulticamAngle> = []
+    pub active_audio_angle: u32 = 0u32
+}
+
+/// Broadcast loudness & scream-protection audio chain settings.
 @derive(Copy, std.Json, Eq, Show)
 pub struct AudioMasterConfig {
     pub master_volume: f64 = 1.0
@@ -301,7 +694,7 @@ pub struct AudioMasterConfig {
     pub auto_crossfade_ms: i64 = 12
 }
 
-/// Render / Export configuration (full v1 parity + Shorts/4K/LUFS/YouTube presets).
+/// Render / Export configuration (full v1 parity + Shorts/4K/LUFS/YouTube/Stems).
 @derive(std.Json, Eq, Show)
 pub struct RenderOptions {
     pub render_mode: str = "normal"
@@ -321,9 +714,70 @@ pub struct RenderOptions {
     pub range_only: bool = false
     pub in_ms: i64 = 0
     pub out_ms: i64 = 0
+    pub export_stems: bool = false
+    pub stem_roles: Vec<str> = []
+    pub audio_only: bool = false
 }
 
-/// Complete ClippaClippa v2 Project Document (backwards-compatible with v1 `.clippa` files).
+/// User-saveable delivery render preset.
+@derive(std.Json, Eq, Show)
+pub struct UserRenderPreset {
+    pub id: str = ""
+    pub name: str = "YouTube 1080p60"
+    pub category: str = "Delivery"
+    pub options: RenderOptions = RenderOptions {}
+    pub export_stems: bool = false
+}
+
+/// User-saveable FX / EQ / Color / Motion / Transition preset.
+@derive(std.Json, Eq, Show)
+pub struct UserFxPreset {
+    pub id: str = ""
+    pub name: str = "Preset"
+    pub kind: str = "video_fx"
+    pub video_fx: Vec<VideoFxNode> = []
+    pub audio_fx: Vec<AudioFxNode> = []
+    pub eq_bands: Vec<EqBand> = []
+    pub color_wheels: ColorWheelsConfig = ColorWheelsConfig {}
+    pub motion: TrackMotionConfig = TrackMotionConfig {}
+    pub transition_kind: str = ""
+    pub transition_params: TransitionParams = TransitionParams {}
+}
+
+/// Persistent queued export / batch region render job.
+@derive(std.Json, Eq, Show)
+pub struct ExportJob {
+    pub id: str = ""
+    pub label: str = "Export"
+    pub region_id: Option<str> = .None
+    pub out_path: str = ""
+    pub options: RenderOptions = RenderOptions {}
+    pub export_stems: bool = false
+    pub status: str = "queued"
+    pub progress: f64 = 0.0
+    pub error: str = ""
+}
+
+/// Editorial & workflow preferences persisted on the project.
+@derive(std.Json, Eq, Show)
+pub struct ProjectPrefs {
+    pub auto_crossfade: bool = true
+    pub auto_ripple: bool = false
+    pub ripple_scope: str = "affected_tracks"
+    pub quantize_frames: bool = true
+    pub cut_to_overlap_ms: i64 = 1000
+    pub cut_to_overlap_align: str = "center"
+    pub spacebar_play_stop: bool = false
+    pub keymap_profile: str = "vegas_familiar"
+    pub use_proxies: bool = false
+    pub ignore_grouping: bool = false
+    pub lock_envelopes: bool = true
+    pub focus_role: str = ""
+    pub disabled_roles: Vec<str> = []
+    pub beat_snap: bool = false
+}
+
+/// Complete ClippaClippa v2 Project Document (backwards-compatible with v1 & v2.0 `.clippa` files).
 @derive(std.Json, Eq, Show)
 pub struct ProjectData {
     pub version: str = "2.0"
@@ -342,6 +796,51 @@ pub struct ProjectData {
     pub default_style: SubtitleStyle = SubtitleStyle {}
     pub audio_master: AudioMasterConfig = AudioMasterConfig {}
     pub user_presets: Vec<StylePreset> = []
+    pub overlaps: Vec<OverlapTransition> = []
+    pub regions: Vec<TimelineRegion> = []
+    pub audio_buses: Vec<AudioBus> = []
+    pub compounds: Vec<CompoundClip> = []
+    pub multicam_groups: Vec<MulticamGroup> = []
+    pub render_presets: Vec<UserRenderPreset> = []
+    pub fx_presets: Vec<UserFxPreset> = []
+    pub export_queue: Vec<ExportJob> = []
+    pub prefs: ProjectPrefs = ProjectPrefs {}
+}
+
+/// Default submix buses (Dialogue, Music, Game, SFX, Master) with Music auto-ducking wired to Dialogue.
+pub fn default_audio_buses() -> Vec<AudioBus> {
+    [
+        AudioBus { id: "bus_dialogue", name: "Dialogue", role: "dialogue", gain_db: 0.0 },
+        AudioBus {
+            id: "bus_music"
+            name: "Music"
+            role: "music"
+            gain_db: -4.0
+            sidechain_source_bus_id: .Some("bus_dialogue")
+            duck_threshold_db: -26.0
+            duck_amount_db: -10.0
+            duck_attack_ms: 25.0
+            duck_release_ms: 280.0
+            duck_ratio: 4.0
+        },
+        AudioBus { id: "bus_game", name: "Game", role: "game", gain_db: -3.0 },
+        AudioBus { id: "bus_sfx", name: "SFX", role: "sfx", gain_db: -2.0 },
+        AudioBus { id: "bus_master", name: "Master", role: "master", gain_db: 0.0 },
+    ]
+}
+
+/// Default flat 8-band Modern Parametric EQ template.
+pub fn default_eq_bands() -> Vec<EqBand> {
+    [
+        EqBand { enabled: false, filter_type: "high_pass", freq_hz: 80.0, gain_db: 0.0, q: 0.71, channel: "stereo" },
+        EqBand { enabled: true, filter_type: "low_shelf", freq_hz: 120.0, gain_db: 0.0, q: 0.71, channel: "stereo" },
+        EqBand { enabled: true, filter_type: "bell", freq_hz: 320.0, gain_db: 0.0, q: 1.2, channel: "stereo" },
+        EqBand { enabled: true, filter_type: "bell", freq_hz: 1000.0, gain_db: 0.0, q: 1.0, channel: "stereo" },
+        EqBand { enabled: true, filter_type: "bell", freq_hz: 3200.0, gain_db: 0.0, q: 1.2, channel: "stereo" },
+        EqBand { enabled: true, filter_type: "bell", freq_hz: 6500.0, gain_db: 0.0, q: 1.4, channel: "stereo" },
+        EqBand { enabled: true, filter_type: "high_shelf", freq_hz: 10000.0, gain_db: 0.0, q: 0.71, channel: "stereo" },
+        EqBand { enabled: false, filter_type: "low_pass", freq_hz: 16000.0, gain_db: 0.0, q: 0.71, channel: "stereo" },
+    ]
 }
 
 /// Resolves the effective style for a subtitle entry following:
@@ -385,7 +884,7 @@ priv fn resolve_track_or_default_style(proj: ProjectData, track_id: Option<str>)
     proj.default_style.clone()
 }
 
-/// Applies Nekomikuri-style Scream Mode kinetic emphasis to any style.
+/// Applies Scream Mode kinetic emphasis to any style.
 pub fn apply_scream_modifier(move st: SubtitleStyle) -> SubtitleStyle {
     st.uppercase = true
     st.font_size = st.font_size * 1.42

@@ -1,9 +1,11 @@
 namespace clippa
 
-pub const MAX_UNDO_STEPS: u64 = 200
+pub const MAX_UNDO_STEPS: u64 = 200u64
+pub const MAX_AUTOSAVE_SLOTS: u64 = 12u64
+pub const MAX_VERSION_SNAPSHOTS: u64 = 40u64
 
 /// Full transactional Undo/Redo history covering 100% of project edits
-/// (subtitles, clips, styles, speakers, tracks, audio mixer, and macros).
+/// (subtitles, clips, styles, speakers, tracks, audio mixer, transitions, and macros).
 pub struct HistoryEntry {
     pub label: str = ""
     pub snapshot: ProjectData = ProjectData {}
@@ -23,7 +25,6 @@ pub fn HistoryStack.new() -> HistoryStack {
 /// Records the BEFORE state of `project` right before mutating it.
 pub fn HistoryStack.record(mut h: HistoryStack, label: str, before: ProjectData) {
     if h.undo_items.len() >= MAX_UNDO_STEPS {
-        // Drop oldest entry cleanly
         let trimmed: Vec<HistoryEntry> = Vec.with_capacity<HistoryEntry>(MAX_UNDO_STEPS)
         for i in 1..h.undo_items.len() {
             trimmed.push(h.undo_items[i].clone())
@@ -82,4 +83,217 @@ pub fn HistoryStack.clear(mut h: HistoryStack) {
     h.redo_items.clear()
     h.dirty = false
     h.last_action = "Loaded"
+}
+
+// -----------------------------------------------------------------------------
+// Phase 0: Atomic Rolling Autosave, Save Version & Crash Recovery Snapshots
+// -----------------------------------------------------------------------------
+
+/// Metadata for a persisted recovery or manual version snapshot.
+@derive(std.Json, Eq, Show)
+pub struct RecoverySnapshotInfo {
+    pub id: str = ""
+    pub path: str = ""
+    pub title: str = ""
+    pub label: str = ""
+    pub kind: str = "autosave"
+    pub created_at_ms: i64 = 0
+    pub size_bytes: u64 = 0u64
+}
+
+/// Manifest stored atomically at `<recovery_dir>/index.json`.
+@derive(std.Json, Eq, Show)
+pub struct RecoveryIndex {
+    pub active_session: bool = false
+    pub next_slot: u64 = 0u64
+    pub next_version: u64 = 1u64
+    pub last_project_path: Option<str> = .None
+    pub snapshots: Vec<RecoverySnapshotInfo> = []
+}
+
+/// Resolves the workspace-local recovery folder (`clippa-v2/.recovery` or `.recovery`).
+pub fn resolve_recovery_dir() -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.exists("clippa-v2/web/index.html")).ok() ?? false {
+        return "clippa-v2/.recovery"
+    }
+    ".recovery"
+}
+
+/// Writes UTF-8 text atomically via temp file + atomic rename (`std.sys.Fs.write_atomic`).
+pub fn write_atomic_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let b = std.bytes.of_str(text)
+    if (try std.sys.Fs.write_atomic(path, b.view_of())).is_ok() {
+        return true
+    }
+    (try std.sys.write_text(path, text)).is_ok()
+}
+
+priv fn recovery_index_path(dir: str) -> str {
+    "${dir}/index.json"
+}
+
+/// Loads the recovery manifest from `dir`, returning a clean default index if absent/corrupt.
+pub fn load_recovery_index(dir: str) -> RecoveryIndex needs { std.sys.Fs } {
+    let ip = recovery_index_path(dir)
+    if (try std.sys.Fs.read_text(ip)).ok() is .Some(raw) {
+        if (try std.json.decode<RecoveryIndex>(raw)).ok() is .Some(idx) {
+            return move idx
+        }
+    }
+    RecoveryIndex {}
+}
+
+/// Atomically persists the recovery manifest into `dir/index.json`.
+pub fn save_recovery_index(dir: str, idx: RecoveryIndex) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() {
+        return false
+    }
+    let compact = std.json.encode<RecoveryIndex>(idx)
+    let pretty = (try std.json.format_pretty(compact)).ok() ?? compact
+    write_atomic_text(recovery_index_path(dir), pretty)
+}
+
+/// Marks a studio session as running; returns `true` if a previous unclean crash snapshot exists!
+pub fn mark_recovery_session_active(dir: str, proj_path: Option<str>) -> bool needs { std.sys.Fs } {
+    let idx = load_recovery_index(dir)
+    let was_unclean = idx.active_session && !idx.snapshots.is_empty()
+    idx.active_session = true
+    if proj_path is .Some(p) {
+        idx.last_project_path = .Some(p.clone())
+    }
+    let _ = save_recovery_index(dir, idx)
+    was_unclean
+}
+
+/// Marks the studio session cleanly closed (or dismisses crash banner).
+pub fn mark_recovery_session_clean(dir: str) needs { std.sys.Fs } {
+    let idx = load_recovery_index(dir)
+    idx.active_session = false
+    let _ = save_recovery_index(dir, idx)
+}
+
+priv fn build_sibling_version_path(project_path: str, version_num: u64) -> str {
+    if project_path.ends_with(".clippa") && project_path.len() > 7u64 {
+        let stem: view str = project_path[0u64..(project_path.len() - 7u64)]
+        "${stem}.v${version_num}.clippa"
+    } else {
+        "${project_path}.v${version_num}.clippa"
+    }
+}
+
+/// Atomically writes a rolling autosave, pre-destructive checkpoint, or manual version snapshot.
+/// Works even for brand-new unsaved projects (stored under `clippa-v2/.recovery/`).
+pub fn save_recovery_snapshot(
+    dir: str,
+    proj: ProjectData,
+    label: str,
+    kind: str,
+    now_ms: i64,
+    project_path: Option<str>,
+) -> Option<RecoverySnapshotInfo> needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() {
+        return .None
+    }
+    let idx = load_recovery_index(dir)
+
+    let snap_id = ""
+    let snap_path = ""
+    if kind == "autosave" {
+        let slot = idx.next_slot % MAX_AUTOSAVE_SLOTS
+        idx.next_slot += 1u64
+        snap_id = "autosave_${slot}_${now_ms}"
+        snap_path = "${dir}/autosave_slot_${slot}.clippa"
+    } else {
+        let vnum = idx.next_version
+        idx.next_version += 1u64
+        snap_id = "${kind}_v${vnum}_${now_ms}"
+        snap_path = "${dir}/${kind}_v${vnum}.clippa"
+        if kind == "version" {
+            if project_path is .Some(pp) && !pp.is_empty() {
+                let sibling = build_sibling_version_path(pp, vnum)
+                let sib_json = encode_project_pretty(proj)
+                let _ = write_atomic_text(sibling, sib_json)
+            }
+        }
+    }
+
+    let payload = encode_project_pretty(proj)
+    let sz = payload.len()
+    if !write_atomic_text(snap_path, payload) {
+        return .None
+    }
+
+    let info = RecoverySnapshotInfo {
+        id: snap_id.clone()
+        path: snap_path.clone()
+        title: proj.title.clone()
+        label: if label.is_empty() { kind.clone() } else { label.clone() }
+        kind: kind.clone()
+        created_at_ms: now_ms
+        size_bytes: sz
+    }
+
+    // Remove any older index entry pointing at the same overwritten rotating slot path
+    let filtered: Vec<RecoverySnapshotInfo> = []
+    for existing in idx.snapshots {
+        if existing.path != snap_path {
+            filtered.push(existing.clone())
+        }
+    }
+    filtered.push(info.clone())
+
+    // Enforce cap on non-autosave version entries while preserving newest
+    let max_total = MAX_AUTOSAVE_SLOTS + MAX_VERSION_SNAPSHOTS
+    if filtered.len() > max_total {
+        let keep: Vec<RecoverySnapshotInfo> = []
+        let start_i = filtered.len() - max_total
+        for i in start_i..filtered.len() {
+            keep.push(filtered[i].clone())
+        }
+        filtered = move keep
+    }
+
+    idx.snapshots = move filtered
+    if project_path is .Some(pp) {
+        idx.last_project_path = .Some(pp.clone())
+    }
+    let _ = save_recovery_index(dir, idx)
+    .Some(move info)
+}
+
+/// Lists all available recovery snapshots, newest first.
+pub fn list_recovery_snapshots(dir: str) -> Vec<RecoverySnapshotInfo> needs { std.sys.Fs } {
+    let idx = load_recovery_index(dir)
+    let out: Vec<RecoverySnapshotInfo> = []
+    let i = idx.snapshots.len()
+    while i > 0u64 {
+        i -= 1u64
+        let entry = idx.snapshots[i]
+        if (try std.sys.Fs.exists(entry.path)).ok() ?? false {
+            out.push(entry.clone())
+        }
+    }
+    move out
+}
+
+/// Loads and validates a recovery snapshot by ID (or newest valid snapshot if `snap_id` is empty).
+pub fn load_recovery_snapshot(dir: str, snap_id: str) -> Result<ProjectData, str> needs { std.sys.Fs } {
+    let list = list_recovery_snapshots(dir)
+    if list.is_empty() {
+        return .Err("No recovery snapshots available")
+    }
+    for entry in list {
+        if !snap_id.is_empty() && entry.id != snap_id {
+            continue
+        }
+        if (try std.sys.Fs.read_text(entry.path)).ok() is .Some(raw) {
+            if decode_project_any(raw) is .Ok(proj) {
+                return .Ok(move proj)
+            }
+        }
+        if !snap_id.is_empty() {
+            return .Err("Snapshot file is corrupt or unreadable: ${entry.id}")
+        }
+    }
+    .Err("Recovery snapshot not found: ${snap_id}")
 }

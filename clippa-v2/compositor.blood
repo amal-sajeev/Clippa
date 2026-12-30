@@ -1,7 +1,7 @@
 namespace clippa
 
 // -----------------------------------------------------------------------------
-// Pure Easing & Kinetic Motion Math (shared 1:1 between Preview & Export)
+// Pure Easing, Fade Curves, Envelopes & Time-Map Math (1:1 Preview & Export)
 // -----------------------------------------------------------------------------
 
 priv fn ease_out_cubic(t: f32) -> f32 {
@@ -42,11 +42,272 @@ priv fn bounce_out(t_in: f32) -> f32 {
     }
 }
 
+/// Evaluates standardized VEGAS/Clippa fade & envelope curves over `[0.0, 1.0]`.
+/// Supported: `linear`, `fast`, `slow`, `smooth`, `sharp`, `equal_power_in`, `equal_power_out`, `equal_power`, `hold`.
+pub fn eval_curve(curve_name: str, raw_t: f64) -> f64 {
+    let t = std.f64.clamp(raw_t, 0.0, 1.0)
+    if curve_name == "fast" {
+        let inv = 1.0 - t
+        1.0 - inv * inv * inv
+    } else if curve_name == "slow" {
+        t * t * t
+    } else if curve_name == "smooth" {
+        t * t * (3.0 - 2.0 * t)
+    } else if curve_name == "sharp" {
+        if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            let u = -2.0 * t + 2.0
+            1.0 - (u * u * u) * 0.5
+        }
+    } else if curve_name == "equal_power_in" || curve_name == "equal_power" {
+        std.f64.sin(t * 1.5707963267948966)
+    } else if curve_name == "equal_power_out" {
+        std.f64.cos(t * 1.5707963267948966)
+    } else if curve_name == "hold" {
+        if t >= 1.0 { 1.0 } else { 0.0 }
+    } else {
+        t
+    }
+}
+
+/// Evaluates a sorted automation envelope (`velocity_points`, `volume_points`, `pan_points`, `progress_points`).
+pub fn eval_envelope(points: [EnvelopePoint], time_ms: i64, default_val: f64) -> f64 {
+    if points.len() == 0u64 {
+        return default_val
+    }
+    let sorted: Vec<EnvelopePoint> = []
+    for p in points {
+        sorted.push(p.clone())
+    }
+    sorted.sort_by { a, b =>
+        if a.time_ms < b.time_ms {
+            Ordering.Less
+        } else if a.time_ms > b.time_ms {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    let n = sorted.len()
+    if n == 1u64 || time_ms <= sorted[0].time_ms {
+        return sorted[0].value
+    }
+    if time_ms >= sorted[n - 1u64].time_ms {
+        return sorted[n - 1u64].value
+    }
+    for i in 0..(n - 1u64) {
+        let a = sorted[i]
+        let b = sorted[i + 1u64]
+        if time_ms >= a.time_ms && time_ms <= b.time_ms {
+            let span = b.time_ms - a.time_ms
+            if span <= 0 {
+                return b.value
+            }
+            let u = eval_curve(a.curve, (time_ms - a.time_ms).to_f64() / span.to_f64())
+            return a.value + (b.value - a.value) * u
+        }
+    }
+    sorted[n - 1u64].value
+}
+
+priv fn integrate_curve_segment(t0: f64, t1: f64, seg_start: f64, seg_end: f64, v0: f64, v1: f64, curve: str) -> f64 {
+    let lo = std.f64.max(t0, seg_start)
+    let hi = std.f64.min(t1, seg_end)
+    if hi <= lo {
+        return 0.0
+    }
+    let span = seg_end - seg_start
+    if span <= 0.0001 {
+        return 0.0
+    }
+    if curve == "hold" {
+        return (hi - lo) * v0
+    }
+    // 8-subinterval composite trapezoidal integration (exact for linear & smoothstep cubics to <1e-4 ms)
+    let steps: i64 = 8
+    let dt = (hi - lo) / steps.to_f64()
+    let sum: f64 = 0.0
+    for s in 0..steps {
+        let xa = lo + s.to_f64() * dt
+        let xb = xa + dt
+        let ua = eval_curve(curve, (xa - seg_start) / span)
+        let ub = eval_curve(curve, (xb - seg_start) / span)
+        let va = v0 + (v1 - v0) * ua
+        let vb = v0 + (v1 - v0) * ub
+        sum = sum + 0.5 * (va + vb) * dt
+    }
+    sum
+}
+
+/// Evaluates the exact source timestamp in ms for a clip at clip-local `local_ms` (`now_ms - clip.start_ms`).
+/// Integrates constant rate, piecewise `speed_segments` with smooth transition ramps,
+/// continuous `velocity_points` (including 0% hold and negative reverse), `freeze_frame_ms`, `reversed`, and `loop_extend`.
+pub fn eval_clip_source_time(clip: TimelineClip, local_ms: i64, asset_dur_ms: i64) -> i64 {
+    if clip.freeze_frame_ms is .Some(fms) {
+        return std.num.max(0, fms)
+    }
+
+    let safe_local = if local_ms < 0 { 0 } else { local_ms }
+    let clip_dur = std.num.max(1, clip.end_ms - clip.start_ms)
+    let base_rate = if clip.speed_rate.abs() < 0.0001 { 1.0 } else { clip.speed_rate }
+    let raw_src: i64 = clip.source_in_ms
+
+    if !clip.velocity_points.is_empty() {
+        let pts = clip.velocity_points.clone()
+        pts.sort_by { a, b =>
+            if a.time_ms < b.time_ms {
+                Ordering.Less
+            } else if a.time_ms > b.time_ms {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        }
+        let target = safe_local.to_f64()
+        let integral: f64 = 0.0
+        // Before first point: constant at pts[0].value
+        if pts[0].time_ms > 0 {
+            let hi = std.f64.min(target, pts[0].time_ms.to_f64())
+            if hi > 0.0 {
+                integral = integral + hi * pts[0].value
+            }
+        }
+        let n = pts.len()
+        for i in 0..(n - 1u64) {
+            let a = pts[i]
+            let b = pts[i + 1u64]
+            if a.time_ms.to_f64() >= target { break }
+            integral = integral + integrate_curve_segment(0.0, target, a.time_ms.to_f64(), b.time_ms.to_f64(), a.value, b.value, a.curve)
+        }
+        // After last point: constant at pts[n - 1].value
+        let last = pts[n - 1u64]
+        if target > last.time_ms.to_f64() {
+            let lo = std.f64.max(0.0, last.time_ms.to_f64())
+            integral = integral + (target - lo) * last.value
+        }
+        if clip.reversed {
+            let origin = if asset_dur_ms > 0 { std.num.max(0, asset_dur_ms - clip.source_in_ms) } else { clip.source_in_ms }
+            raw_src = origin - integral.to_i64()
+        } else {
+            raw_src = clip.source_in_ms + integral.to_i64()
+        }
+    } else if !clip.speed_segments.is_empty() {
+        let segs = clip.speed_segments.clone()
+        segs.sort_by { a, b =>
+            if a.start_ms < b.start_ms {
+                Ordering.Less
+            } else if a.start_ms > b.start_ms {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        }
+        let target = safe_local.to_f64()
+        let accum: f64 = 0.0
+        let cursor: f64 = 0.0
+        let prev_rate: f64 = base_rate
+        let held_override: Option<i64> = .None
+
+        for si in 0..segs.len() {
+            let seg = segs[si]
+            let s0 = seg.start_ms.to_f64()
+            let s1 = seg.end_ms.to_f64()
+            if target <= cursor { break }
+
+            // Gap before this segment uses base_rate
+            if s0 > cursor {
+                let g_hi = std.f64.min(target, s0)
+                accum = accum + (g_hi - cursor) * base_rate
+                cursor = g_hi
+                if target <= cursor { break }
+            }
+
+            if s1 <= s0 { continue }
+
+            // Hold/freeze segment
+            if seg.rate.abs() < 0.0001 {
+                if target <= s1 {
+                    if seg.hold_source_ms is .Some(hm) {
+                        held_override = .Some(hm)
+                    }
+                    cursor = target
+                    break
+                }
+                cursor = s1
+                prev_rate = 0.0
+                continue
+            }
+
+            let seg_hi = std.f64.min(target, s1)
+            let seg_len = s1 - s0
+            let r_in = std.f64.clamp(seg.ramp_in_ms.to_f64(), 0.0, seg_len * 0.5)
+            let r_out = std.f64.clamp(seg.ramp_out_ms.to_f64(), 0.0, seg_len * 0.5)
+            let next_rate = if si + 1u64 < segs.len() { segs[si + 1u64].rate } else { base_rate }
+
+            let ramp_in_end = s0 + r_in
+            let ramp_out_start = s1 - r_out
+
+            if r_in > 0.0 && seg_hi > s0 {
+                accum = accum + integrate_curve_segment(s0, seg_hi, s0, ramp_in_end, prev_rate, seg.rate, "smooth")
+            }
+            let mid_lo = ramp_in_end
+            let mid_hi = std.f64.min(seg_hi, ramp_out_start)
+            if mid_hi > mid_lo {
+                accum = accum + (mid_hi - mid_lo) * seg.rate
+            }
+            if r_out > 0.0 && seg_hi > ramp_out_start {
+                accum = accum + integrate_curve_segment(ramp_out_start, seg_hi, ramp_out_start, s1, seg.rate, next_rate, "smooth")
+            }
+            cursor = seg_hi
+            prev_rate = seg.rate
+        }
+
+        if held_override is .Some(hm) {
+            return std.num.max(0, hm)
+        }
+
+        if target > cursor {
+            accum = accum + (target - cursor) * base_rate
+        }
+
+        if clip.reversed {
+            let origin = if asset_dur_ms > 0 { std.num.max(0, asset_dur_ms - clip.source_in_ms) } else { clip.source_in_ms }
+            raw_src = origin - accum.to_i64()
+        } else {
+            raw_src = clip.source_in_ms + accum.to_i64()
+        }
+    } else {
+        // Constant rate
+        if clip.reversed {
+            let span_src = (clip_dur.to_f64() * base_rate).to_i64()
+            let end_src = if asset_dur_ms > 0 {
+                std.num.min(asset_dur_ms, clip.source_in_ms + span_src)
+            } else {
+                clip.source_in_ms + span_src
+            }
+            raw_src = end_src - (safe_local.to_f64() * base_rate).to_i64()
+        } else {
+            raw_src = clip.source_in_ms + (safe_local.to_f64() * base_rate).to_i64()
+        }
+    }
+
+    if asset_dur_ms > 0 {
+        if clip.loop_extend {
+            let rem = raw_src % asset_dur_ms
+            if rem < 0 { rem + asset_dur_ms } else { rem }
+        } else {
+            std.num.clamp(raw_src, 0, asset_dur_ms)
+        }
+    } else {
+        std.num.max(0, raw_src)
+    }
+}
+
 priv fn utf8_char_count(s: str) -> u64 {
     let count: u64 = 0u64
     let b: [u8] = s
     for i in 0..b.len() {
-        // Count non-continuation UTF-8 lead bytes
         if (b[i] & 0xC0u8) != 0x80u8 {
             count += 1u64
         }
@@ -156,6 +417,15 @@ pub fn evaluate_motion_at(cfg: TrackMotionConfig, t_ms: i64) -> EvalMotion {
     kf_to_eval(sorted[n - 1u64])
 }
 
+priv fn find_track_by_id(proj: ProjectData, track_id: str) -> Option<Track> {
+    for tr in proj.tracks {
+        if tr.id == track_id {
+            return .Some(tr.clone())
+        }
+    }
+    .None
+}
+
 priv fn find_track_motion(proj: ProjectData, track_id: str) -> Option<TrackMotionConfig> {
     for tr in proj.tracks {
         if tr.id == track_id {
@@ -180,6 +450,39 @@ priv fn apply_track_motion_to_layer(mut spec: NativeLayerDraw, m: EvalMotion, wf
     spec.opacity = std.f32.clamp(spec.opacity * m.opacity, 0.0, 1.0)
 }
 
+/// Evaluates combined parent-child Track Motion, track opacity, and visibility up the `parent_track_id` hierarchy.
+priv fn resolve_track_hierarchy_motion(proj: ProjectData, track_id: str, now_ms: i64) -> (EvalMotion, f32, bool) {
+    let combined = EvalMotion {}
+    let total_opacity: f32 = 1.0
+    let cur_opt: Option<str> = .Some(track_id.clone())
+    let depth: u32 = 0u32
+
+    while depth < 8u32 {
+        let .Some(cid) = cur_opt else { break }
+        let .Some(tr) = find_track_by_id(proj, cid) else { break }
+        if !track_is_visible(proj, tr.id) {
+            return (combined, 0.0, false)
+        }
+        total_opacity = total_opacity * std.f32.clamp(tr.opacity.to_f32(), 0.0, 1.0)
+        if tr.motion.enabled {
+            let m = evaluate_motion_at(tr.motion, now_ms)
+            combined.x = combined.x + m.x
+            combined.y = combined.y + m.y
+            combined.scale_x = (combined.scale_x * m.scale_x) / 100.0
+            combined.scale_y = (combined.scale_y * m.scale_y) / 100.0
+            combined.rotation_deg = combined.rotation_deg + m.rotation_deg
+            combined.skew_x_deg = combined.skew_x_deg + m.skew_x_deg
+            combined.skew_y_deg = combined.skew_y_deg + m.skew_y_deg
+            combined.anchor_x = combined.anchor_x + m.anchor_x
+            combined.anchor_y = combined.anchor_y + m.anchor_y
+            combined.opacity = combined.opacity * m.opacity
+        }
+        cur_opt = tr.parent_track_id.clone()
+        depth += 1u32
+    }
+    (combined, total_opacity, true)
+}
+
 /// Instantaneous subtitle animation & kinetic emphasis state.
 @derive(Copy)
 pub struct SubAnimState {
@@ -193,7 +496,7 @@ pub struct SubAnimState {
     pub karaoke_progress: f32 = -1.0
 }
 
-/// Evaluates entry/exit transitions + continuous Scream shake, wobble, pulse, and wave.
+/// Evaluates entry/exit transitions + corner fade curves + continuous Scream shake, wobble, pulse, and wave.
 pub fn compute_sub_anim_state(
     style: SubtitleStyle,
     sub: SubtitleEntry,
@@ -206,7 +509,6 @@ pub fn compute_sub_anim_state(
     let remaining = sub.end_ms - now_ms
     let total_dur = if sub.end_ms > sub.start_ms { (sub.end_ms - sub.start_ms).to_f32() } else { 1000.0 }
 
-    // Entry transition
     if tr.entry != "none" && tr.entry_duration > 0 && elapsed < tr.entry_duration {
         let raw_t = std.f32.clamp(elapsed.to_f32() / tr.entry_duration.to_f32(), 0.0, 1.0)
         if tr.entry == "fade_in" {
@@ -237,12 +539,10 @@ pub fn compute_sub_anim_state(
         }
     }
 
-    // Karaoke progressive highlight spans full clip duration when selected
     if tr.entry == "karaoke" {
         r.karaoke_progress = std.f32.clamp(elapsed.to_f32() / total_dur, 0.0, 1.0)
     }
 
-    // Exit transition
     if tr.exit != "none" && tr.exit_duration > 0 && remaining < tr.exit_duration {
         let raw_t = std.f32.clamp(1.0 - (remaining.to_f32() / tr.exit_duration.to_f32()), 0.0, 1.0)
         if tr.exit == "fade_out" {
@@ -266,17 +566,16 @@ pub fn compute_sub_anim_state(
         }
     }
 
-    // Sony Vegas top-corner fade-in / fade-out envelopes
+    // Sony Vegas top-corner fade-in / fade-out envelopes with selectable curves
     if sub.fade_in_ms > 0 && elapsed < sub.fade_in_ms {
-        let ft = std.f32.clamp(elapsed.to_f32() / sub.fade_in_ms.to_f32(), 0.0, 1.0)
-        r.opacity = r.opacity * ease_out_cubic(ft)
+        let ft = std.f64.clamp(elapsed.to_f64() / sub.fade_in_ms.to_f64(), 0.0, 1.0)
+        r.opacity = r.opacity * eval_curve(sub.fade_in_curve, ft).to_f32()
     }
     if sub.fade_out_ms > 0 && remaining < sub.fade_out_ms {
-        let ft = std.f32.clamp(remaining.to_f32() / sub.fade_out_ms.to_f32(), 0.0, 1.0)
-        r.opacity = r.opacity * ease_out_cubic(ft)
+        let ft = std.f64.clamp(remaining.to_f64() / sub.fade_out_ms.to_f64(), 0.0, 1.0)
+        r.opacity = r.opacity * eval_curve(sub.fade_out_curve, ft).to_f32()
     }
 
-    // Continuous kinetic modifiers (emphasis shake, wobble, pulse, float/wave)
     let k = style.kinetic
     let t_s = now_ms.to_f32() / 1000.0
     if k.shake_amp_x > 0.01 || k.shake_amp_y > 0.01 || k.shake_rot_deg > 0.01 {
@@ -336,21 +635,21 @@ priv fn join_kind_code(j: str) -> u32 {
     }
 }
 
-/// Evaluates transform, zoom macro, PiP placement, reactive avatar bounce, grading, and transition state.
-pub fn compute_layer_draw_spec(
+priv fn compute_layer_draw_spec_with_dur(
     clip: TimelineClip,
     out_w: f32,
     out_h: f32,
     now_ms: i64,
     speech_level: f32,
+    asset_dur_ms: i64,
+    skip_corner_fades: bool,
 ) -> NativeLayerDraw {
     let elapsed = now_ms - clip.start_ms
     let dur = if clip.end_ms > clip.start_ms { clip.end_ms - clip.start_ms } else { 1000 }
     let prog = std.f32.clamp(elapsed.to_f32() / dur.to_f32(), 0.0, 1.0)
     let rem = clip.end_ms - now_ms
 
-    let src_ms = clip.source_in_ms + (elapsed.to_f64() * clip.speed_rate).to_i64()
-    if src_ms < 0 { src_ms = 0 }
+    let src_ms = eval_clip_source_time(clip, elapsed, asset_dur_ms)
 
     let eff_scale = std.f32.max(0.05, clip.scale.to_f32())
     let off_x = clip.pos_x.to_f32() * (out_w / 1920.0)
@@ -361,89 +660,96 @@ pub fn compute_layer_draw_spec(
     let dst_h: f32 = out_h
     let eff_opacity = clip.opacity.to_f32()
 
-    // Base crop
     let cl = clip.crop_l.to_f32()
     let cr = clip.crop_r.to_f32()
     let ct = clip.crop_t.to_f32()
     let cb = clip.crop_b.to_f32()
 
-    // Camera Zoom Macros & PiP / Split-Screen Layouts
-    let zm = clip.zoom_mode
-    if zm == "avatar_punch" || zm == "ken_burns_in" || zm == "ken_burns_out" || zm == "three_beat_boom" {
-        let z_target = std.f32.clamp(clip.zoom_target_scale.to_f32(), 1.05, 4.0)
-        let z_cur: f32 = 1.0
-        if zm == "avatar_punch" {
-            z_cur = z_target
-        } else if zm == "ken_burns_in" {
-            z_cur = std.f32.lerp(1.0, z_target, ease_out_cubic(prog))
-        } else if zm == "ken_burns_out" {
-            z_cur = std.f32.lerp(z_target, 1.0, ease_out_cubic(prog))
-        } else {
-            // 3-Beat Vine Boom impact zoom stepping across clip thirds!
-            if prog < 0.333 {
-                z_cur = 1.35
-            } else if prog < 0.666 {
-                z_cur = 1.75
-            } else {
+    // Explicit Ken Burns start/end boxes (highest priority crop animation)
+    if clip.ken_burns.enabled {
+        let kb_u = eval_curve(clip.ken_burns.easing, prog.to_f64()).to_f32()
+        let sr = clip.ken_burns.start_rect
+        let er = clip.ken_burns.end_rect
+        let rx = std.f32.lerp(sr.x.to_f32(), er.x.to_f32(), kb_u)
+        let ry = std.f32.lerp(sr.y.to_f32(), er.y.to_f32(), kb_u)
+        let rw = std.f32.clamp(std.f32.lerp(sr.w.to_f32(), er.w.to_f32(), kb_u), 0.05, 1.0)
+        let rh = std.f32.clamp(std.f32.lerp(sr.h.to_f32(), er.h.to_f32(), kb_u), 0.05, 1.0)
+        cl = std.f32.clamp(rx, 0.0, 0.95)
+        ct = std.f32.clamp(ry, 0.0, 0.95)
+        cr = std.f32.clamp(1.0 - (rx + rw), 0.0, 0.95)
+        cb = std.f32.clamp(1.0 - (ry + rh), 0.0, 0.95)
+    } else {
+        let zm = clip.zoom_mode
+        if zm == "avatar_punch" || zm == "ken_burns_in" || zm == "ken_burns_out" || zm == "three_beat_boom" {
+            let z_target = std.f32.clamp(clip.zoom_target_scale.to_f32(), 1.05, 4.0)
+            let z_cur: f32 = 1.0
+            if zm == "avatar_punch" {
                 z_cur = z_target
+            } else if zm == "ken_burns_in" {
+                z_cur = std.f32.lerp(1.0, z_target, ease_out_cubic(prog))
+            } else if zm == "ken_burns_out" {
+                z_cur = std.f32.lerp(z_target, 1.0, ease_out_cubic(prog))
+            } else {
+                if prog < 0.333 {
+                    z_cur = 1.35
+                } else if prog < 0.666 {
+                    z_cur = 1.75
+                } else {
+                    z_cur = z_target
+                }
             }
+            let fx = std.f32.clamp(clip.zoom_focus_x.to_f32(), 0.0, 1.0)
+            let fy = std.f32.clamp(clip.zoom_focus_y.to_f32(), 0.0, 1.0)
+            let win_w = 1.0 / z_cur
+            let win_h = 1.0 / z_cur
+            let x0 = std.f32.clamp(fx - win_w * 0.5, 0.0, 1.0 - win_w)
+            let y0 = std.f32.clamp(fy - win_h * 0.5, 0.0, 1.0 - win_h)
+            cl = x0
+            cr = 1.0 - (x0 + win_w)
+            ct = y0
+            cb = 1.0 - (y0 + win_h)
+        } else if zm == "pip_tr" {
+            dst_w = out_w * 0.30
+            dst_h = out_h * 0.30
+            dst_x = out_w - dst_w - out_w * 0.025
+            dst_y = out_h * 0.04
+        } else if zm == "pip_br" {
+            dst_w = out_w * 0.30
+            dst_h = out_h * 0.30
+            dst_x = out_w - dst_w - out_w * 0.025
+            dst_y = out_h - dst_h - out_h * 0.06
+        } else if zm == "pip_tl" {
+            dst_w = out_w * 0.30
+            dst_h = out_h * 0.30
+            dst_x = out_w * 0.025
+            dst_y = out_h * 0.04
+        } else if zm == "pip_bl" {
+            dst_w = out_w * 0.30
+            dst_h = out_h * 0.30
+            dst_x = out_w * 0.025
+            dst_y = out_h - dst_h - out_h * 0.06
+        } else if zm == "avatar_bl" {
+            dst_w = out_w * 0.28
+            dst_h = out_h * 0.56
+            dst_x = out_w * 0.02
+            dst_y = out_h - dst_h
+        } else if zm == "split_left" {
+            dst_x = 0.0
+            dst_y = 0.0
+            dst_w = out_w * 0.5
+            dst_h = out_h
+            cl = 0.25
+            cr = 0.25
+        } else if zm == "split_right" {
+            dst_x = out_w * 0.5
+            dst_y = 0.0
+            dst_w = out_w * 0.5
+            dst_h = out_h
+            cl = 0.25
+            cr = 0.25
         }
-        let fx = std.f32.clamp(clip.zoom_focus_x.to_f32(), 0.0, 1.0)
-        let fy = std.f32.clamp(clip.zoom_focus_y.to_f32(), 0.0, 1.0)
-        let win_w = 1.0 / z_cur
-        let win_h = 1.0 / z_cur
-        let x0 = std.f32.clamp(fx - win_w * 0.5, 0.0, 1.0 - win_w)
-        let y0 = std.f32.clamp(fy - win_h * 0.5, 0.0, 1.0 - win_h)
-        cl = x0
-        cr = 1.0 - (x0 + win_w)
-        ct = y0
-        cb = 1.0 - (y0 + win_h)
-        dst_x = 0.0
-        dst_y = 0.0
-        dst_w = out_w
-        dst_h = out_h
-    } else if zm == "pip_tr" {
-        dst_w = out_w * 0.30
-        dst_h = out_h * 0.30
-        dst_x = out_w - dst_w - out_w * 0.025
-        dst_y = out_h * 0.04
-    } else if zm == "pip_br" {
-        dst_w = out_w * 0.30
-        dst_h = out_h * 0.30
-        dst_x = out_w - dst_w - out_w * 0.025
-        dst_y = out_h - dst_h - out_h * 0.06
-    } else if zm == "pip_tl" {
-        dst_w = out_w * 0.30
-        dst_h = out_h * 0.30
-        dst_x = out_w * 0.025
-        dst_y = out_h * 0.04
-    } else if zm == "pip_bl" {
-        dst_w = out_w * 0.30
-        dst_h = out_h * 0.30
-        dst_x = out_w * 0.025
-        dst_y = out_h - dst_h - out_h * 0.06
-    } else if zm == "avatar_bl" {
-        dst_w = out_w * 0.28
-        dst_h = out_h * 0.56
-        dst_x = out_w * 0.02
-        dst_y = out_h - dst_h
-    } else if zm == "split_left" {
-        dst_x = 0.0
-        dst_y = 0.0
-        dst_w = out_w * 0.5
-        dst_h = out_h
-        cl = 0.25
-        cr = 0.25
-    } else if zm == "split_right" {
-        dst_x = out_w * 0.5
-        dst_y = 0.0
-        dst_w = out_w * 0.5
-        dst_h = out_h
-        cl = 0.25
-        cr = 0.25
     }
 
-    // Apply center-pivot scale & direct preview drag offset to the layer rect
     let b_cx = dst_x + dst_w * 0.5
     let b_cy = dst_y + dst_h * 0.5
     dst_w = dst_w * eff_scale
@@ -451,7 +757,6 @@ pub fn compute_layer_draw_spec(
     dst_x = b_cx - dst_w * 0.5 + off_x
     dst_y = b_cy - dst_h * 0.5 + off_y
 
-    // Reactive virtual overlay bounce driven by audio speech envelope
     if clip.kind == "avatar" {
         let bounce = speech_level * clip.reactive_bounce_px.to_f32() * (out_h / 1080.0)
         let talk_s = 1.0 + speech_level * (clip.reactive_talk_scale.to_f32() - 1.0)
@@ -467,7 +772,6 @@ pub fn compute_layer_draw_spec(
         }
     }
 
-    // Per-clip camera shake
     if clip.camera_shake > 0.1 {
         let t_s = now_ms.to_f32() / 1000.0
         let amp = clip.camera_shake.to_f32() * (out_w / 1920.0)
@@ -475,17 +779,30 @@ pub fn compute_layer_draw_spec(
         dst_y = dst_y + std.f32.cos(t_s * 121.0) * amp
     }
 
-    // Crossfade, Vegas corner fade envelopes & whip-zoom entry/exit transitions
-    if clip.fade_in_ms > 25 && elapsed < clip.fade_in_ms {
-        eff_opacity = eff_opacity * std.f32.clamp(elapsed.to_f32() / clip.fade_in_ms.to_f32(), 0.0, 1.0)
-    } else if clip.transition_in == "crossfade" && clip.transition_in_ms > 0 && elapsed < clip.transition_in_ms {
-        eff_opacity = eff_opacity * std.f32.clamp(elapsed.to_f32() / clip.transition_in_ms.to_f32(), 0.0, 1.0)
+    // Corner fade envelopes with selectable VEGAS fade curves (skipped if handled by overlap or fade_transition)
+    if !skip_corner_fades {
+        let has_fi_tr = clip.fade_in_transition is .Some(ft) && ft.kind != "none"
+        let has_fo_tr = clip.fade_out_transition is .Some(ft) && ft.kind != "none"
+        if !has_fi_tr {
+            if clip.fade_in_ms > 25 && elapsed < clip.fade_in_ms {
+                let u = std.f64.clamp(elapsed.to_f64() / clip.fade_in_ms.to_f64(), 0.0, 1.0)
+                eff_opacity = eff_opacity * eval_curve(clip.fade_in_curve, u).to_f32()
+            } else if clip.transition_in == "crossfade" && clip.transition_in_ms > 0 && elapsed < clip.transition_in_ms {
+                let u = std.f64.clamp(elapsed.to_f64() / clip.transition_in_ms.to_f64(), 0.0, 1.0)
+                eff_opacity = eff_opacity * eval_curve(clip.fade_in_curve, u).to_f32()
+            }
+        }
+        if !has_fo_tr {
+            if clip.fade_out_ms > 25 && rem < clip.fade_out_ms {
+                let u = std.f64.clamp(rem.to_f64() / clip.fade_out_ms.to_f64(), 0.0, 1.0)
+                eff_opacity = eff_opacity * eval_curve(clip.fade_out_curve, u).to_f32()
+            } else if clip.transition_out == "crossfade" && clip.transition_out_ms > 0 && rem < clip.transition_out_ms {
+                let u = std.f64.clamp(rem.to_f64() / clip.transition_out_ms.to_f64(), 0.0, 1.0)
+                eff_opacity = eff_opacity * eval_curve(clip.fade_out_curve, u).to_f32()
+            }
+        }
     }
-    if clip.fade_out_ms > 25 && rem < clip.fade_out_ms {
-        eff_opacity = eff_opacity * std.f32.clamp(rem.to_f32() / clip.fade_out_ms.to_f32(), 0.0, 1.0)
-    } else if clip.transition_out == "crossfade" && clip.transition_out_ms > 0 && rem < clip.transition_out_ms {
-        eff_opacity = eff_opacity * std.f32.clamp(rem.to_f32() / clip.transition_out_ms.to_f32(), 0.0, 1.0)
-    }
+
     if clip.transition_in == "whip_zoom" && clip.transition_in_ms > 0 && elapsed < clip.transition_in_ms {
         let wt = ease_out_cubic(std.f32.clamp(elapsed.to_f32() / clip.transition_in_ms.to_f32(), 0.0, 1.0))
         let zs = 1.0 + (1.0 - wt) * 0.55
@@ -525,6 +842,17 @@ pub fn compute_layer_draw_spec(
     }
 }
 
+/// Evaluates transform, zoom macro, PiP placement, reactive avatar bounce, grading, and transition state.
+priv fn compute_layer_draw_spec(
+    clip: TimelineClip,
+    out_w: f32,
+    out_h: f32,
+    now_ms: i64,
+    speech_level: f32,
+) -> NativeLayerDraw {
+    compute_layer_draw_spec_with_dur(clip, out_w, out_h, now_ms, speech_level, 0, false)
+}
+
 priv fn sample_speech_level(peaks: [u8], now_ms: i64, dur_ms: i64) -> f32 {
     if peaks.len() == 0u64 || dur_ms <= 0 || now_ms < 0 {
         return 0.0
@@ -534,7 +862,14 @@ priv fn sample_speech_level(peaks: [u8], now_ms: i64, dur_ms: i64) -> f32 {
     peaks[clamped].to_f32() / 255.0
 }
 
-priv fn track_is_visible(proj: ProjectData, track_id: str) -> bool {
+priv fn is_role_disabled(proj: ProjectData, role: str) -> bool {
+    for r in proj.prefs.disabled_roles {
+        if r == role { return true }
+    }
+    false
+}
+
+pub fn track_is_visible(proj: ProjectData, track_id: str) -> bool {
     let any_solo = for tr in proj.tracks {
         if tr.kind != "audio" && tr.solo {
             break true
@@ -544,6 +879,9 @@ priv fn track_is_visible(proj: ProjectData, track_id: str) -> bool {
     }
     for tr in proj.tracks {
         if tr.id == track_id {
+            if is_role_disabled(proj, tr.role) {
+                return false
+            }
             if any_solo {
                 return tr.visible && tr.solo
             }
@@ -553,96 +891,325 @@ priv fn track_is_visible(proj: ProjectData, track_id: str) -> bool {
     true
 }
 
-/// Bounding box of the currently selected physical object on the preview monitor.
-@derive(Copy)
-pub struct GizmoRect {
-    pub cx: f32 = 352.0
-    pub cy: f32 = 198.0
-    pub w: f32 = 200.0
-    pub h: f32 = 60.0
-    pub rotation_deg: f32 = 0.0
-    pub is_sub: bool = true
-}
-
-/// Computes the screen-space direct-manipulation gizmo rect for the selected subtitle or clip at `now_ms`.
-priv fn compute_preview_gizmo(
-    proj: ProjectData,
-    selected_sub_id: Option<str>,
-    selected_clip_id: Option<str>,
-    now_ms: i64,
-    stage_w: f32,
-    stage_h: f32,
-) -> Option<GizmoRect> {
-    let sx = stage_w / 1920.0
-    let sy = stage_h / 1080.0
-    if selected_sub_id is .Some(sid) {
-        for sub in proj.subtitles {
-            if sub.id != sid { continue }
-            if now_ms < sub.start_ms || now_ms > sub.end_ms { break }
-            let st = resolve_subtitle_style(proj, sub)
-            let pos = st.position
-            let font_sz = std.f32.max(12.0, st.font_size.to_f32() * sy)
-            let lines: u64 = 1u64
-            let max_chars: u64 = 0u64
-            let cur_chars: u64 = 0u64
-            let tb: [u8] = sub.text
-            for bi in 0..tb.len() {
-                if tb[bi] == '\n' {
-                    lines += 1u64
-                    if cur_chars > max_chars { max_chars = cur_chars }
-                    cur_chars = 0u64
-                } else if (tb[bi] & 0xC0u8) != 0x80u8 {
-                    cur_chars += 1u64
+priv fn audio_track_is_audible(proj: ProjectData, track_id: str) -> bool {
+    let any_track_solo = for tr in proj.tracks {
+        if (tr.kind == "audio" || tr.kind == "video" || tr.kind == "overlay") && tr.solo {
+            break true
+        }
+    } else {
+        false
+    }
+    let any_bus_solo = for b in proj.audio_buses {
+        if b.solo { break true }
+    } else {
+        false
+    }
+    for tr in proj.tracks {
+        if tr.id == track_id {
+            if is_role_disabled(proj, tr.role) { return false }
+            if tr.muted { return false }
+            if any_track_solo && !tr.solo { return false }
+            for bus in proj.audio_buses {
+                if bus.id == tr.bus_id {
+                    if bus.muted { return false }
+                    if any_bus_solo && !bus.solo { return false }
+                    break
                 }
             }
-            if cur_chars > max_chars { max_chars = cur_chars }
-            let est_w = std.f32.clamp(max_chars.to_f32() * font_sz * 0.56 * (st.scale_x.to_f32() / 100.0) + 28.0, 96.0, stage_w * 0.94)
-            let est_h = std.f32.clamp(lines.to_f32() * font_sz * st.line_height.to_f32() * 1.15 + 16.0, 28.0, stage_h * 0.85)
-            let cx = stage_w * 0.5
-            if pos.vertical == "custom" && pos.custom_x is .Some(px) {
-                cx = px.to_f32() * sx
-            } else if pos.alignment == "left" {
-                cx = pos.margin_left.to_f32() * sx + est_w * 0.5
-            } else if pos.alignment == "right" {
-                cx = stage_w - pos.margin_right.to_f32() * sx - est_w * 0.5
-            } else if pos.avoid_avatar_zone && pos.vertical == "bottom" {
-                cx = stage_w * 0.44
-            }
-            let base_y = stage_h - pos.margin_vertical.to_f32() * sy
-            if pos.vertical == "custom" && pos.custom_y is .Some(py) {
-                base_y = py.to_f32() * sy
-            } else if pos.vertical == "top" {
-                base_y = pos.margin_vertical.to_f32() * sy + est_h
-            } else if pos.vertical == "middle" {
-                base_y = stage_h * 0.5 + est_h * 0.42
-            }
-            return .Some(GizmoRect {
-                cx: std.f32.clamp(cx, 32.0, stage_w - 32.0)
-                cy: std.f32.clamp(base_y - est_h * 0.48, 24.0, stage_h - 24.0)
-                w: est_w
-                h: est_h
-                rotation_deg: st.rotation_deg.to_f32()
-                is_sub: true
-            })
+            return true
         }
     }
-    if selected_clip_id is .Some(cid) {
-        for cl in proj.clips {
-            if cl.id != cid { continue }
-            if cl.kind == "fx" || cl.kind == "audio" { return .None }
-            if now_ms < cl.start_ms || now_ms > cl.end_ms { return .None }
-            let d = compute_layer_draw_spec(cl, stage_w, stage_h, now_ms, 0.0)
-            return .Some(GizmoRect {
-                cx: d.dst_x + d.dst_w * 0.5
-                cy: d.dst_y + d.dst_h * 0.5
-                w: std.f32.max(40.0, d.dst_w)
-                h: std.f32.max(30.0, d.dst_h)
-                rotation_deg: d.rotation_deg
-                is_sub: false
-            })
+    true
+}
+
+// -----------------------------------------------------------------------------
+// Phase 0: Overlap Detection, Transition Progress, Frame Evaluator & Audio Mix
+// -----------------------------------------------------------------------------
+
+/// Concrete same-track clip overlap paired with explicit or auto-crossfade transition metadata.
+@derive(std.Json, Eq, Show)
+pub struct DetectedOverlap {
+    pub id: str = ""
+    pub track_id: str = ""
+    pub out_clip_id: str = ""
+    pub in_clip_id: str = ""
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 0
+    pub duration_ms: i64 = 0
+    pub kind: str = "cross_dissolve"
+    pub preset: str = ""
+    pub video_curve: str = "linear"
+    pub audio_curve: str = "equal_power"
+    pub params: TransitionParams = TransitionParams {}
+    pub progress_points: Vec<EnvelopePoint> = []
+    pub explicit: bool = false
+}
+
+/// Evaluates transition progress `0..1`, honoring custom `progress_points` envelope when present.
+pub fn eval_transition_progress(curve_name: str, progress_points: [EnvelopePoint], raw_t: f64, dur_ms: i64) -> f64 {
+    let t = std.f64.clamp(raw_t, 0.0, 1.0)
+    if progress_points.len() > 0u64 {
+        let local_t = (t * std.num.max(1, dur_ms).to_f64()).to_i64()
+        return std.f64.clamp(eval_envelope(progress_points, local_t, t), 0.0, 1.0)
+    }
+    eval_curve(curve_name, t)
+}
+
+/// Detects all active same-track clip overlaps and pairs them with `project.overlaps` descriptors.
+pub fn detect_overlaps(proj: ProjectData) -> Vec<DetectedOverlap> {
+    let out: Vec<DetectedOverlap> = []
+    let n = proj.clips.len()
+    for i in 0..n {
+        let a = proj.clips[i]
+        if a.disabled || a.kind == "fx" { continue }
+        for j in (i + 1u64)..n {
+            let b = proj.clips[j]
+            if b.disabled || b.kind == "fx" { continue }
+            if a.track_id != b.track_id { continue }
+            // Order outgoing vs incoming cleanly
+            let first_is_a = (a.start_ms < b.start_ms) || (a.start_ms == b.start_ms && a.end_ms <= b.end_ms)
+            let out_c = if first_is_a { a } else { b }
+            let in_c = if first_is_a { b } else { a }
+            let ov_start = std.num.max(out_c.start_ms, in_c.start_ms)
+            let ov_end = std.num.min(out_c.end_ms, in_c.end_ms)
+            if ov_end <= ov_start { continue }
+
+            // Check explicit OverlapTransition descriptor
+            let found_ov: Option<OverlapTransition> = .None
+            for desc in proj.overlaps {
+                if desc.track_id == out_c.track_id && desc.out_clip_id == out_c.id && desc.in_clip_id == in_c.id {
+                    found_ov = .Some(desc.clone())
+                    break
+                }
+            }
+            if found_ov is .Some(desc) {
+                out.push(DetectedOverlap {
+                    id: desc.id
+                    track_id: desc.track_id
+                    out_clip_id: desc.out_clip_id
+                    in_clip_id: desc.in_clip_id
+                    start_ms: ov_start
+                    end_ms: ov_end
+                    duration_ms: ov_end - ov_start
+                    kind: desc.kind
+                    preset: desc.preset
+                    video_curve: desc.video_curve
+                    audio_curve: desc.audio_curve
+                    params: desc.params
+                    progress_points: desc.progress_points
+                    explicit: true
+                })
+            } else if proj.prefs.auto_crossfade {
+                out.push(DetectedOverlap {
+                    id: "auto_${out_c.id}_${in_c.id}"
+                    track_id: out_c.track_id.clone()
+                    out_clip_id: out_c.id.clone()
+                    in_clip_id: in_c.id.clone()
+                    start_ms: ov_start
+                    end_ms: ov_end
+                    duration_ms: ov_end - ov_start
+                    kind: "cross_dissolve"
+                    video_curve: "linear"
+                    audio_curve: "equal_power"
+                    explicit: false
+                })
+            }
         }
     }
-    .None
+    move out
+}
+
+/// JSON payload passed as `fx_json` to `clippa_native_draw_media_layer_ex` (and exposed via `/api/eval/frame`).
+@derive(std.Json, Eq, Show)
+pub struct LayerFxPayload {
+    pub fx_chain: Vec<VideoFxNode> = []
+    pub color_wheels: ColorWheelsConfig = ColorWheelsConfig {}
+    pub color_curves: ColorCurvesConfig = ColorCurvesConfig {}
+    pub lut_path: Option<str> = .None
+    pub lut_strength: f64 = 1.0
+    pub mask: ClipMaskConfig = ClipMaskConfig {}
+    pub corner_pin: CornerPinConfig = CornerPinConfig {}
+}
+
+/// JSON payload passed as `transition_json` to `clippa_native_draw_transition_layer`.
+@derive(std.Json, Eq, Show)
+pub struct TransitionPayload {
+    pub kind: str = "cross_dissolve"
+    pub params: TransitionParams = TransitionParams {}
+}
+
+/// Deterministic evaluated video/overlay layer emitted by `evaluate_project_frame`.
+@derive(std.Json, Eq, Show)
+pub struct EvalVideoLayer {
+    pub clip_id: str = ""
+    pub track_id: str = ""
+    pub track_kind: str = "video"
+    pub asset_id: str = ""
+    pub path: str = ""
+    pub is_image: bool = false
+    pub z_order: i64 = 0
+    pub source_time_ms: i64 = 0
+    pub dst_x: f64 = 0.0
+    pub dst_y: f64 = 0.0
+    pub dst_w: f64 = 1920.0
+    pub dst_h: f64 = 1080.0
+    pub crop_l: f64 = 0.0
+    pub crop_r: f64 = 0.0
+    pub crop_t: f64 = 0.0
+    pub crop_b: f64 = 0.0
+    pub rotation_deg: f64 = 0.0
+    pub opacity: f64 = 1.0
+    pub corner_radius: f64 = 0.0
+    pub border_w: f64 = 0.0
+    pub border_color: str = "#FFFFFF"
+    pub blend_mode: str = "normal"
+    pub chroma_key_mode: str = "none"
+    pub chroma_tolerance: f64 = 0.22
+    pub saturation: f64 = 1.0
+    pub contrast: f64 = 1.0
+    pub brightness: f64 = 0.0
+    pub tint_color: str = "#FF1A1A"
+    pub tint_strength: f64 = 0.0
+    pub invert_cursed: bool = false
+    pub pixelate: f64 = 0.0
+    pub fx: LayerFxPayload = LayerFxPayload {}
+    pub has_advanced_fx: bool = false
+    pub fade_transition: Option<TransitionPayload> = .None
+    pub fade_transition_progress: f64 = 0.0
+    pub fade_transition_is_in: bool = true
+}
+
+/// Paired active overlap transition evaluated at `now_ms`.
+@derive(std.Json, Eq, Show)
+pub struct EvalTransitionLayer {
+    pub overlap_id: str = ""
+    pub track_id: str = ""
+    pub kind: str = "cross_dissolve"
+    pub progress: f64 = 0.5
+    pub params: TransitionParams = TransitionParams {}
+    pub z_order: i64 = 0
+    pub out_layer: EvalVideoLayer = EvalVideoLayer {}
+    pub in_layer: EvalVideoLayer = EvalVideoLayer {}
+}
+
+/// Evaluated global adjustment FX bus state at `now_ms`.
+@derive(std.Json, Eq, Show)
+pub struct EvalAdjustmentFx {
+    pub saturation: f64 = 1.0
+    pub contrast: f64 = 1.0
+    pub brightness: f64 = 0.0
+    pub tint_color: str = "#FF1A1A"
+    pub tint_strength: f64 = 0.0
+    pub invert_cursed: bool = false
+    pub vignette_mode: str = "none"
+    pub vignette_strength: f64 = 0.0
+    pub fade_black: f64 = 0.0
+    pub fade_white: f64 = 0.0
+    pub tv_static: f64 = 0.0
+}
+
+/// Evaluated caption layer at `now_ms`.
+@derive(std.Json, Eq, Show)
+pub struct EvalCaptionLayer {
+    pub sub_id: str = ""
+    pub track_id: str = ""
+    pub text: str = ""
+    pub font_family: str = "Segoe UI"
+    pub font_size: f64 = 48.0
+    pub pos_x: f64 = 960.0
+    pub pos_y: f64 = 1000.0
+    pub scale_x: f64 = 100.0
+    pub scale_y: f64 = 100.0
+    pub rotation_deg: f64 = 0.0
+    pub opacity: f64 = 1.0
+    pub reveal_chars: i32 = -1
+    pub karaoke_progress: f64 = -1.0
+    pub color: str = "#FFFFFF"
+}
+
+/// Evaluated instantaneous audio clip mix instance at `now_ms`.
+@derive(std.Json, Eq, Show)
+pub struct EvalAudioInstance {
+    pub clip_id: str = ""
+    pub track_id: str = ""
+    pub role: str = "dialogue"
+    pub bus_id: str = "bus_master"
+    pub asset_id: str = ""
+    pub path: str = ""
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 0
+    pub source_time_ms: i64 = 0
+    pub speed_rate: f64 = 1.0
+    pub preserve_pitch: bool = true
+    pub reversed: bool = false
+    pub gain_db: f64 = 0.0
+    pub effective_gain_db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub effective_pan: f64 = 0.0
+    pub channel_mode: str = "stereo"
+    pub invert_phase: bool = false
+    pub pitch_semitones: f64 = 0.0
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBand> = []
+    pub audio_fx: Vec<AudioFxNode> = []
+}
+
+/// Complete unified deterministic frame & mix evaluation contract (`GET /api/eval/frame`).
+@derive(std.Json, Eq, Show)
+pub struct EvaluatedFrame {
+    pub time_ms: i64 = 0
+    pub width: u32 = 1920u32
+    pub height: u32 = 1080u32
+    pub video_layers: Vec<EvalVideoLayer> = []
+    pub transitions: Vec<EvalTransitionLayer> = []
+    pub adjustment_fx: EvalAdjustmentFx = EvalAdjustmentFx {}
+    pub captions: Vec<EvalCaptionLayer> = []
+    pub audio_instances: Vec<EvalAudioInstance> = []
+    pub audio_buses: Vec<AudioBus> = []
+}
+
+/// Single audio clip mix descriptor serialized into `AudioMixGraph` for `clippa_native_export_begin_mix`.
+@derive(std.Json, Eq, Show)
+pub struct AudioMixClip {
+    pub id: str = ""
+    pub track_id: str = ""
+    pub role: str = "dialogue"
+    pub bus_id: str = "bus_master"
+    pub path: str = ""
+    pub start_ms: i64 = 0
+    pub end_ms: i64 = 0
+    pub source_in_ms: i64 = 0
+    pub speed_rate: f64 = 1.0
+    pub preserve_pitch: bool = true
+    pub reversed: bool = false
+    pub gain_db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub fade_in_ms: i64 = 0
+    pub fade_out_ms: i64 = 0
+    pub fade_in_curve: str = "linear"
+    pub fade_out_curve: str = "linear"
+    pub channel_mode: str = "stereo"
+    pub invert_phase: bool = false
+    pub pitch_semitones: f64 = 0.0
+    pub volume_points: Vec<EnvelopePoint> = []
+    pub pan_points: Vec<EnvelopePoint> = []
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBand> = []
+    pub audio_fx: Vec<AudioFxNode> = []
+}
+
+/// Full multi-track audio mix graph JSON passed to `clippa_native_export_begin_mix`.
+@derive(std.Json, Eq, Show)
+pub struct AudioMixGraph {
+    pub start_ms: i64 = 0
+    pub dur_ms: i64 = 0
+    pub sample_rate: u32 = 48000u32
+    pub master: AudioMasterConfig = AudioMasterConfig {}
+    pub export_stems: bool = false
+    pub stem_dir: str = ""
+    pub stem_roles: Vec<str> = []
+    pub buses: Vec<AudioBus> = []
+    pub clips: Vec<AudioMixClip> = []
 }
 
 priv fn track_kind_of(proj: ProjectData, track_id: str) -> str {
@@ -654,19 +1221,816 @@ priv fn track_kind_of(proj: ProjectData, track_id: str) -> str {
     "video"
 }
 
-priv fn find_asset_path_and_kind(proj: ProjectData, asset_id: Option<str>) -> Option<(str, bool)> {
+priv fn track_order_index(proj: ProjectData, track_id: str) -> i64 {
+    // Higher tracks (earlier in `proj.tracks`) composite ABOVE lower tracks (later in `proj.tracks`).
+    // Base video tracks render below overlays.
+    let n = proj.tracks.len().to_i64()
+    for i in 0..proj.tracks.len() {
+        if proj.tracks[i].id == track_id {
+            let base: i64 = if proj.tracks[i].kind == "overlay" { 1000 } else { 0 }
+            return base + (n - i.to_i64())
+        }
+    }
+    0
+}
+
+priv fn find_asset_info(proj: ProjectData, asset_id: Option<str>, use_proxies: bool) -> Option<(str, str, bool, i64, bool)> {
     if asset_id is .Some(aid) {
         for a in proj.assets {
             if a.id == aid {
-                return .Some((a.path.clone(), a.kind == "image"))
+                let eff_path = if use_proxies && a.proxy_status == "ready" {
+                    if a.proxy_path is .Some(pp) && !pp.is_empty() { pp.clone() } else { a.path.clone() }
+                } else {
+                    a.path.clone()
+                }
+                return .Some((a.id.clone(), move eff_path, a.kind == "image", a.duration_ms, a.has_audio))
             }
         }
     }
     .None
 }
 
+priv fn clip_has_advanced_fx(cl: TimelineClip, track_fx: [VideoFxNode]) -> bool {
+    for n in cl.fx_chain {
+        if n.enabled { return true }
+    }
+    for n in track_fx {
+        if n.enabled { return true }
+    }
+    if cl.color_wheels.enabled { return true }
+    if cl.color_curves.enabled { return true }
+    if cl.lut_path is .Some(lp) && !lp.is_empty() && cl.lut_strength > 0.001 { return true }
+    if cl.mask.enabled { return true }
+    if cl.corner_pin.enabled { return true }
+    false
+}
+
+priv fn build_layer_fx_payload(cl: TimelineClip, track_fx: [VideoFxNode]) -> LayerFxPayload {
+    let combined_fx: Vec<VideoFxNode> = []
+    for n in cl.fx_chain {
+        if n.enabled { combined_fx.push(n.clone()) }
+    }
+    for n in track_fx {
+        if n.enabled { combined_fx.push(n.clone()) }
+    }
+    LayerFxPayload {
+        fx_chain: move combined_fx
+        color_wheels: cl.color_wheels
+        color_curves: cl.color_curves.clone()
+        lut_path: cl.lut_path.clone()
+        lut_strength: cl.lut_strength
+        mask: cl.mask.clone()
+        corner_pin: cl.corner_pin
+    }
+}
+
+priv fn spec_to_eval_layer(
+    cl: TimelineClip,
+    tr_kind: str,
+    asset_id: str,
+    path: str,
+    is_img: bool,
+    z_order: i64,
+    spec: NativeLayerDraw,
+    fx_payload: LayerFxPayload,
+    has_adv: bool,
+    now_ms: i64,
+    in_overlap: bool,
+) -> EvalVideoLayer {
+    let fade_tr: Option<TransitionPayload> = .None
+    let fade_tr_prog: f64 = 0.0
+    let fade_tr_in = true
+
+    if !in_overlap {
+        let elapsed = now_ms - cl.start_ms
+        let rem = cl.end_ms - now_ms
+        if cl.fade_in_ms > 0 && elapsed >= 0 && elapsed < cl.fade_in_ms {
+            if cl.fade_in_transition is .Some(ft) && ft.kind != "none" {
+                let raw_t = elapsed.to_f64() / cl.fade_in_ms.to_f64()
+                fade_tr = .Some(TransitionPayload { kind: ft.kind.clone(), params: ft.params.clone() })
+                fade_tr_prog = eval_transition_progress(ft.curve, ft.progress_points.view_of(), raw_t, cl.fade_in_ms)
+                fade_tr_in = true
+            }
+        }
+        if fade_tr.is_none() && cl.fade_out_ms > 0 && rem > 0 && rem <= cl.fade_out_ms {
+            if cl.fade_out_transition is .Some(ft) && ft.kind != "none" {
+                let raw_t = 1.0 - (rem.to_f64() / cl.fade_out_ms.to_f64())
+                fade_tr = .Some(TransitionPayload { kind: ft.kind.clone(), params: ft.params.clone() })
+                fade_tr_prog = eval_transition_progress(ft.curve, ft.progress_points.view_of(), raw_t, cl.fade_out_ms)
+                fade_tr_in = false
+            }
+        }
+    }
+
+    EvalVideoLayer {
+        clip_id: cl.id.clone()
+        track_id: cl.track_id.clone()
+        track_kind: tr_kind.clone()
+        asset_id: asset_id.clone()
+        path: path.clone()
+        is_image: is_img
+        z_order: z_order
+        source_time_ms: spec.source_time_ms
+        dst_x: spec.dst_x.to_f64()
+        dst_y: spec.dst_y.to_f64()
+        dst_w: spec.dst_w.to_f64()
+        dst_h: spec.dst_h.to_f64()
+        crop_l: spec.crop_l.to_f64()
+        crop_r: spec.crop_r.to_f64()
+        crop_t: spec.crop_t.to_f64()
+        crop_b: spec.crop_b.to_f64()
+        rotation_deg: spec.rotation_deg.to_f64()
+        opacity: spec.opacity.to_f64()
+        corner_radius: spec.corner_radius.to_f64()
+        border_w: spec.border_w.to_f64()
+        border_color: cl.border_color.clone()
+        blend_mode: cl.blend_mode.clone()
+        chroma_key_mode: cl.chroma_key_mode.clone()
+        chroma_tolerance: cl.chroma_tolerance
+        saturation: spec.saturation.to_f64()
+        contrast: spec.contrast.to_f64()
+        brightness: spec.brightness.to_f64()
+        tint_color: cl.tint_color.clone()
+        tint_strength: spec.tint_strength.to_f64()
+        invert_cursed: spec.invert_cursed != 0u32
+        pixelate: spec.pixelate.to_f64()
+        fx: fx_payload.clone()
+        has_advanced_fx: has_adv
+        fade_transition: move fade_tr
+        fade_transition_progress: fade_tr_prog
+        fade_transition_is_in: fade_tr_in
+    }
+}
+
+priv fn eval_layer_to_native_spec(l: EvalVideoLayer) -> NativeLayerDraw {
+    NativeLayerDraw {
+        source_time_ms: l.source_time_ms
+        dst_x: l.dst_x.to_f32()
+        dst_y: l.dst_y.to_f32()
+        dst_w: l.dst_w.to_f32()
+        dst_h: l.dst_h.to_f32()
+        crop_l: l.crop_l.to_f32()
+        crop_r: l.crop_r.to_f32()
+        crop_t: l.crop_t.to_f32()
+        crop_b: l.crop_b.to_f32()
+        rotation_deg: l.rotation_deg.to_f32()
+        opacity: std.f32.clamp(l.opacity.to_f32(), 0.0, 1.0)
+        corner_radius: l.corner_radius.to_f32()
+        border_w: l.border_w.to_f32()
+        border_rgba: parse_hex_rgba(l.border_color, 1.0)
+        blend_mode: blend_mode_code(l.blend_mode)
+        chroma_mode: chroma_mode_code(l.chroma_key_mode)
+        chroma_tol: l.chroma_tolerance.to_f32()
+        saturation: l.saturation.to_f32()
+        contrast: l.contrast.to_f32()
+        brightness: l.brightness.to_f32()
+        tint_rgb: parse_hex_rgb24(l.tint_color)
+        tint_strength: l.tint_strength.to_f32()
+        invert_cursed: if l.invert_cursed { 1u32 } else { 0u32 }
+        pixelate: l.pixelate.to_f32()
+    }
+}
+
+priv fn eval_single_visual_clip(
+    proj: ProjectData,
+    cl: TimelineClip,
+    now_ms: i64,
+    wf: f32,
+    hf: f32,
+    speech: f32,
+    adj: EvalAdjustmentFx,
+    in_overlap: bool,
+    use_proxies: bool,
+) -> Option<EvalVideoLayer> {
+    let tr_kind = track_kind_of(proj, cl.track_id)
+    let (h_motion, h_op, h_vis) = resolve_track_hierarchy_motion(proj, cl.track_id, now_ms)
+    if !h_vis { return .None }
+    let .Some((aid, path, is_img, asset_dur, _has_aud)) = find_asset_info(proj, cl.asset_id, use_proxies) else {
+        return .None
+    }
+    let spec = compute_layer_draw_spec_with_dur(cl, wf, hf, now_ms, speech, asset_dur, in_overlap)
+    if tr_kind == "video" {
+        spec.saturation = spec.saturation * adj.saturation.to_f32()
+        spec.contrast = spec.contrast * adj.contrast.to_f32()
+        spec.brightness = spec.brightness + adj.brightness.to_f32()
+        if adj.tint_strength.to_f32() > spec.tint_strength {
+            spec.tint_rgb = parse_hex_rgb24(adj.tint_color)
+            spec.tint_strength = adj.tint_strength.to_f32()
+        }
+        if adj.invert_cursed { spec.invert_cursed = 1u32 }
+    }
+    apply_track_motion_to_layer(mut spec, h_motion, wf, hf)
+    spec.opacity = std.f32.clamp(spec.opacity * h_op, 0.0, 1.0)
+
+    let tr_fx: Vec<VideoFxNode> = if find_track_by_id(proj, cl.track_id) is .Some(tr) { tr.fx_chain } else { [] }
+    let has_adv = clip_has_advanced_fx(cl, tr_fx.view_of())
+    let fx_payload = build_layer_fx_payload(cl, tr_fx.view_of())
+    let z = track_order_index(proj, cl.track_id)
+    .Some(spec_to_eval_layer(cl, tr_kind, aid, path, is_img, z, spec, fx_payload, has_adv, now_ms, in_overlap))
+}
+
+priv fn linear_gain_to_db(lin: f64) -> f64 {
+    if lin <= 0.0001 { return -80.0 }
+    20.0 * std.f64.log10(lin)
+}
+
+priv fn evaluate_project_frame_depth(
+    proj: ProjectData,
+    now_ms: i64,
+    out_w: u32,
+    out_h: u32,
+    speech: f32,
+    use_proxies: bool,
+    depth: u32,
+) -> EvaluatedFrame {
+    let wf = out_w.to_f32()
+    let hf = out_h.to_f32()
+    let frame = EvaluatedFrame {
+        time_ms: now_ms
+        width: out_w
+        height: out_h
+        audio_buses: proj.audio_buses.clone()
+    }
+
+    // 1. Evaluate global adjustment FX bus clips
+    let adj = EvalAdjustmentFx {}
+    for cl in proj.clips {
+        if cl.disabled { continue }
+        if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
+        if !track_is_visible(proj, cl.track_id) { continue }
+        if track_kind_of(proj, cl.track_id) != "fx" { continue }
+
+        adj.saturation = adj.saturation * cl.saturation
+        adj.contrast = adj.contrast * cl.contrast
+        adj.brightness = adj.brightness + cl.brightness
+        if cl.tint_strength > 0.01 && cl.tint_strength >= adj.tint_strength {
+            adj.tint_color = cl.tint_color.clone()
+            adj.tint_strength = cl.tint_strength
+        }
+        if cl.invert_cursed { adj.invert_cursed = true }
+        if cl.vignette_mode == "torn" {
+            adj.vignette_mode = "torn"
+            adj.vignette_strength = std.f64.max(adj.vignette_strength, cl.vignette_strength)
+        } else if cl.vignette_mode == "soft" {
+            if adj.vignette_mode == "none" { adj.vignette_mode = "soft" }
+            adj.vignette_strength = std.f64.max(adj.vignette_strength, cl.vignette_strength)
+        }
+        let elapsed = now_ms - cl.start_ms
+        let dur = if cl.end_ms > cl.start_ms { cl.end_ms - cl.start_ms } else { 500 }
+        let rem = cl.end_ms - now_ms
+        if cl.transition_in == "tv_static" {
+            adj.tv_static = std.f64.max(adj.tv_static, 0.85)
+        }
+        if cl.transition_in == "dip_black" && cl.transition_in_ms > 0 && elapsed < cl.transition_in_ms {
+            adj.fade_black = std.f64.max(adj.fade_black, elapsed.to_f64() / cl.transition_in_ms.to_f64())
+        }
+        if cl.transition_out == "dip_black" && cl.transition_out_ms > 0 && rem < cl.transition_out_ms {
+            adj.fade_black = std.f64.max(adj.fade_black, rem.to_f64() / cl.transition_out_ms.to_f64())
+        }
+        if cl.transition_in == "dip_white" && dur > 0 {
+            let half = dur.to_f64() * 0.5
+            let dist = (elapsed.to_f64() - half).abs()
+            adj.fade_white = std.f64.max(adj.fade_white, std.f64.clamp(1.0 - dist / half, 0.0, 1.0))
+        }
+    }
+    frame.adjustment_fx = adj.clone()
+
+    // 2. Detect active overlaps at `now_ms`
+    let overlaps = detect_overlaps(proj)
+    let paired_visual_ids: Set<str> = Set.new()
+    for ov in overlaps {
+        if now_ms < ov.start_ms || now_ms >= ov.end_ms { continue }
+        let tk = track_kind_of(proj, ov.track_id)
+        if tk != "video" && tk != "overlay" { continue }
+        let out_c_opt: Option<TimelineClip> = .None
+        let in_c_opt: Option<TimelineClip> = .None
+        for cl in proj.clips {
+            if cl.id == ov.out_clip_id { out_c_opt = .Some(cl.clone()) }
+            if cl.id == ov.in_clip_id { in_c_opt = .Some(cl.clone()) }
+        }
+        if out_c_opt is .Some(out_c) && in_c_opt is .Some(in_c) {
+            let out_l_opt = eval_single_visual_clip(proj, out_c, now_ms, wf, hf, speech, adj, true, use_proxies)
+            let in_l_opt = eval_single_visual_clip(proj, in_c, now_ms, wf, hf, speech, adj, true, use_proxies)
+            if out_l_opt is .Some(out_l) && in_l_opt is .Some(in_l) {
+                let raw_t = (now_ms - ov.start_ms).to_f64() / std.num.max(1, ov.duration_ms).to_f64()
+                let prog = eval_transition_progress(ov.video_curve, ov.progress_points.view_of(), raw_t, ov.duration_ms)
+                let z = out_l.z_order
+                frame.transitions.push(EvalTransitionLayer {
+                    overlap_id: ov.id.clone()
+                    track_id: ov.track_id.clone()
+                    kind: ov.kind.clone()
+                    progress: prog
+                    params: ov.params.clone()
+                    z_order: z
+                    out_layer: move out_l
+                    in_layer: move in_l
+                })
+                let _ = paired_visual_ids.insert(ov.out_clip_id.clone())
+                let _ = paired_visual_ids.insert(ov.in_clip_id.clone())
+            }
+        }
+    }
+
+    // 3. Evaluate non-paired video & overlay clips (including Compound Clips recursively!)
+    for cl in proj.clips {
+        if cl.disabled { continue }
+        if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
+        let tk = track_kind_of(proj, cl.track_id)
+        if tk != "video" && tk != "overlay" { continue }
+        if paired_visual_ids.contains(cl.id) { continue }
+
+        // Compound clip recursive expansion
+        if cl.compound_id is .Some(comp_id) && depth < 4u32 {
+            let (_, h_op, h_vis) = resolve_track_hierarchy_motion(proj, cl.track_id, now_ms)
+            if !h_vis { continue }
+            for comp in proj.compounds {
+                if comp.id == comp_id {
+                    let sub_proj = ProjectData {
+                        version: proj.version.clone()
+                        title: comp.name.clone()
+                        canvas_width: out_w
+                        canvas_height: out_h
+                        canvas_fps: proj.canvas_fps
+                        duration_ms: comp.duration_ms
+                        assets: proj.assets.clone()
+                        speakers: proj.speakers.clone()
+                        tracks: comp.tracks.clone()
+                        clips: comp.clips.clone()
+                        subtitles: comp.subtitles.clone()
+                        overlaps: comp.overlaps.clone()
+                        audio_buses: proj.audio_buses.clone()
+                        compounds: proj.compounds.clone()
+                        prefs: proj.prefs.clone()
+                    }
+                    let local_t = eval_clip_source_time(cl, now_ms - cl.start_ms, comp.duration_ms)
+                    let nested = evaluate_project_frame_depth(sub_proj, local_t, out_w, out_h, speech, use_proxies, depth + 1u32)
+                    let op_mul = cl.opacity * h_op.to_f64()
+                    let z_base = track_order_index(proj, cl.track_id)
+                    for vl in nested.video_layers {
+                        let copy_vl = vl.clone()
+                        copy_vl.opacity = std.f64.clamp(copy_vl.opacity * op_mul, 0.0, 1.0)
+                        copy_vl.z_order = z_base + copy_vl.z_order
+                        frame.video_layers.push(move copy_vl)
+                    }
+                    for tr in nested.transitions {
+                        let copy_tr = tr.clone()
+                        copy_tr.z_order = z_base + copy_tr.z_order
+                        frame.transitions.push(move copy_tr)
+                    }
+                    for cap in nested.captions {
+                        frame.captions.push(cap.clone())
+                    }
+                    for ai in nested.audio_instances {
+                        let copy_ai = ai.clone()
+                        copy_ai.effective_gain_db = copy_ai.effective_gain_db + cl.gain_db
+                        frame.audio_instances.push(move copy_ai)
+                    }
+                    break
+                }
+            }
+            continue
+        }
+
+        if eval_single_visual_clip(proj, cl, now_ms, wf, hf, speech, adj, false, use_proxies) is .Some(layer) {
+            frame.video_layers.push(move layer)
+        }
+    }
+
+    // Legacy fallback if no V1 clip or transition exists
+    if frame.video_layers.is_empty() && frame.transitions.is_empty() && depth == 0u32 {
+        if proj.video_path is .Some(vp) && !vp.is_empty() {
+            frame.video_layers.push(EvalVideoLayer {
+                clip_id: "_legacy_video"
+                track_id: "trk_v1"
+                track_kind: "video"
+                path: vp.clone()
+                z_order: 0
+                source_time_ms: now_ms
+                dst_w: wf.to_f64()
+                dst_h: hf.to_f64()
+                saturation: adj.saturation
+                contrast: adj.contrast
+                brightness: adj.brightness
+                tint_color: adj.tint_color.clone()
+                tint_strength: adj.tint_strength
+                invert_cursed: adj.invert_cursed
+            })
+        }
+    }
+
+    frame.video_layers.sort_by { a, b =>
+        if a.z_order < b.z_order {
+            Ordering.Less
+        } else if a.z_order > b.z_order {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    // 4. Evaluate active captions
+    let sx_ref = wf / 1920.0
+    let sy_ref = hf / 1080.0
+    let bottom_stack_idx: f32 = 0.0
+    let top_stack_idx: f32 = 0.0
+    for sub in proj.subtitles {
+        if sub.disabled { continue }
+        if now_ms < sub.start_ms || now_ms > sub.end_ms { continue }
+        if sub.text.trim().is_empty() { continue }
+        if sub.track_id is .Some(tid) && !track_is_visible(proj, tid) { continue }
+        let st = resolve_subtitle_style(proj, sub)
+        let display_text = if st.uppercase { ascii_upper_str(sub.text) } else { sub.text.clone() }
+        let anim = compute_sub_anim_state(st, sub, now_ms, utf8_char_count(display_text))
+        let sm = evaluate_motion_at(sub.motion, now_ms - sub.start_ms)
+        let tm = if sub.track_id is .Some(tid) {
+            if find_track_motion(proj, tid) is .Some(cfg) { evaluate_motion_at(cfg, now_ms) } else { EvalMotion {} }
+        } else {
+            EvalMotion {}
+        }
+        let pos = st.position
+        let font_sz = st.font_size.to_f32() * sy_ref * anim.scale
+        let line_step = font_sz * st.line_height.to_f32() * 1.18
+        let base_x: f32 = wf * 0.5
+        if pos.vertical == "custom" && pos.custom_x is .Some(cx) {
+            base_x = cx.to_f32() * sx_ref
+        } else if pos.alignment == "left" {
+            base_x = pos.margin_left.to_f32() * sx_ref
+        } else if pos.alignment == "right" {
+            base_x = wf - pos.margin_right.to_f32() * sx_ref
+        } else if pos.avoid_avatar_zone && pos.vertical == "bottom" {
+            base_x = wf * 0.44
+        }
+        let base_y: f32 = hf - pos.margin_vertical.to_f32() * sy_ref
+        if pos.vertical == "custom" && pos.custom_y is .Some(cy) {
+            base_y = cy.to_f32() * sy_ref
+        } else if pos.vertical == "top" {
+            base_y = pos.margin_vertical.to_f32() * sy_ref + font_sz * 1.25 + top_stack_idx * line_step
+            top_stack_idx = top_stack_idx + 1.0
+        } else if pos.vertical == "middle" {
+            base_y = hf * 0.5 + font_sz * 0.5
+        } else {
+            base_y = hf - pos.margin_vertical.to_f32() * sy_ref - bottom_stack_idx * line_step
+            bottom_stack_idx = bottom_stack_idx + 1.0
+        }
+        frame.captions.push(EvalCaptionLayer {
+            sub_id: sub.id.clone()
+            track_id: sub.track_id.clone() ?? ""
+            text: move display_text
+            font_family: st.font_family.clone()
+            font_size: font_sz.to_f64()
+            pos_x: (base_x + (anim.dx + sm.x + tm.x) * sx_ref).to_f64()
+            pos_y: (base_y + (anim.dy + sm.y + tm.y) * sy_ref).to_f64()
+            scale_x: (st.scale_x.to_f32() * (sm.scale_x / 100.0) * (tm.scale_x / 100.0)).to_f64()
+            scale_y: (st.scale_y.to_f32() * (sm.scale_y / 100.0) * (tm.scale_y / 100.0)).to_f64()
+            rotation_deg: (st.rotation_deg.to_f32() + anim.rot_deg + sm.rotation_deg + tm.rotation_deg).to_f64()
+            opacity: std.f32.clamp(st.opacity.to_f32() * anim.opacity * sm.opacity * tm.opacity, 0.0, 1.0).to_f64()
+            reveal_chars: anim.reveal_chars
+            karaoke_progress: anim.karaoke_progress.to_f64()
+            color: st.color.clone()
+        })
+    }
+
+    // 5. Evaluate active audio instances (both audio tracks and video clips with embedded audio)
+    for cl in proj.clips {
+        if cl.disabled { continue }
+        if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
+        if cl.compound_id.is_some() { continue }
+        let tk = track_kind_of(proj, cl.track_id)
+        if tk != "audio" && tk != "video" && tk != "overlay" { continue }
+        if !audio_track_is_audible(proj, cl.track_id) { continue }
+        let .Some((aid, path, is_img, asset_dur, has_aud)) = find_asset_info(proj, cl.asset_id, false) else {
+            continue
+        }
+        if is_img { continue }
+        if tk != "audio" && !has_aud { continue }
+
+        let tr_opt = find_track_by_id(proj, cl.track_id)
+        let role = if tr_opt is .Some(tr) { tr.role.clone() } else { "dialogue" }
+        let bus_id = if tr_opt is .Some(tr) { tr.bus_id.clone() } else { "bus_master" }
+        let tr_gain = if tr_opt is .Some(tr) {
+            tr.gain_db + eval_envelope(tr.volume_points.view_of(), now_ms, 0.0)
+        } else {
+            0.0
+        }
+        let tr_pan = if tr_opt is .Some(tr) {
+            tr.pan + eval_envelope(tr.pan_points.view_of(), now_ms, 0.0)
+        } else {
+            0.0
+        }
+        let bus_gain: f64 = 0.0
+        let bus_pan: f64 = 0.0
+        for b in proj.audio_buses {
+            if b.id == bus_id {
+                bus_gain = b.gain_db
+                bus_pan = b.pan
+                break
+            }
+        }
+
+        let elapsed = now_ms - cl.start_ms
+        let rem = cl.end_ms - now_ms
+        let env_gain = eval_envelope(cl.volume_points.view_of(), elapsed, 0.0)
+        let env_pan = eval_envelope(cl.pan_points.view_of(), elapsed, 0.0)
+
+        // Apply overlap equal-power crossfade or corner fade curves
+        let fade_lin: f64 = 1.0
+        let handled_in = false
+        let handled_out = false
+        for ov in overlaps {
+            if now_ms >= ov.start_ms && now_ms < ov.end_ms {
+                let raw_t = (now_ms - ov.start_ms).to_f64() / std.num.max(1, ov.duration_ms).to_f64()
+                if ov.in_clip_id == cl.id {
+                    let c_in = if ov.audio_curve == "equal_power" { "equal_power_in" } else { ov.audio_curve.clone() }
+                    fade_lin = fade_lin * eval_curve(c_in, raw_t)
+                    handled_in = true
+                } else if ov.out_clip_id == cl.id {
+                    let c_out = if ov.audio_curve == "equal_power" { "equal_power_out" } else { ov.audio_curve.clone() }
+                    let g = if ov.audio_curve == "equal_power" {
+                        eval_curve(c_out, raw_t)
+                    } else {
+                        eval_curve(ov.audio_curve, 1.0 - raw_t)
+                    }
+                    fade_lin = fade_lin * g
+                    handled_out = true
+                }
+            }
+        }
+        if !handled_in && cl.fade_in_ms > 0 && elapsed < cl.fade_in_ms {
+            fade_lin = fade_lin * eval_curve(cl.fade_in_curve, elapsed.to_f64() / cl.fade_in_ms.to_f64())
+        }
+        if !handled_out && cl.fade_out_ms > 0 && rem < cl.fade_out_ms {
+            fade_lin = fade_lin * eval_curve(cl.fade_out_curve, rem.to_f64() / cl.fade_out_ms.to_f64())
+        }
+
+        let eff_gain = cl.gain_db + env_gain + tr_gain + bus_gain + linear_gain_to_db(fade_lin)
+        let eff_pan = std.f64.clamp(cl.pan + env_pan + tr_pan + bus_pan, -1.0, 1.0)
+        let src_t = eval_clip_source_time(cl, elapsed, asset_dur)
+
+        frame.audio_instances.push(EvalAudioInstance {
+            clip_id: cl.id.clone()
+            track_id: cl.track_id.clone()
+            role: move role
+            bus_id: move bus_id
+            asset_id: move aid
+            path: move path
+            start_ms: cl.start_ms
+            end_ms: cl.end_ms
+            source_time_ms: src_t
+            speed_rate: cl.speed_rate
+            preserve_pitch: cl.preserve_pitch
+            reversed: cl.reversed
+            gain_db: cl.gain_db
+            effective_gain_db: eff_gain
+            pan: cl.pan
+            effective_pan: eff_pan
+            channel_mode: cl.audio_channel_mode.clone()
+            invert_phase: cl.invert_phase
+            pitch_semitones: cl.pitch_semitones
+            eq_enabled: cl.eq_enabled
+            eq_bands: cl.eq_bands.clone()
+            audio_fx: cl.audio_fx.clone()
+        })
+    }
+
+    move frame
+}
+
+/// Phase 0 Unified Deterministic Frame & Mix Evaluator (`GET /api/eval/frame`).
+pub fn evaluate_project_frame(proj: ProjectData, now_ms: i64, out_w: u32, out_h: u32) -> EvaluatedFrame {
+    evaluate_project_frame_depth(proj, now_ms, out_w, out_h, 0.0, proj.prefs.use_proxies, 0u32)
+}
+
+priv fn collect_mix_clips_recursive(
+    proj: ProjectData,
+    range_start: i64,
+    range_end: i64,
+    time_offset_ms: i64,
+    extra_gain_db: f64,
+    depth: u32,
+    mut out_clips: Vec<AudioMixClip>,
+) {
+    let overlaps = detect_overlaps(proj)
+    for cl in proj.clips {
+        if cl.disabled { continue }
+        let abs_start = cl.start_ms + time_offset_ms
+        let abs_end = cl.end_ms + time_offset_ms
+        if abs_end <= range_start || abs_start >= range_end { continue }
+
+        if cl.compound_id is .Some(comp_id) && depth < 4u32 {
+            if !audio_track_is_audible(proj, cl.track_id) { continue }
+            for comp in proj.compounds {
+                if comp.id == comp_id {
+                    let sub_proj = ProjectData {
+                        assets: proj.assets.clone()
+                        tracks: comp.tracks.clone()
+                        clips: comp.clips.clone()
+                        overlaps: comp.overlaps.clone()
+                        audio_buses: proj.audio_buses.clone()
+                        compounds: proj.compounds.clone()
+                        prefs: proj.prefs.clone()
+                    }
+                    collect_mix_clips_recursive(
+                        sub_proj,
+                        std.num.max(range_start, abs_start),
+                        std.num.min(range_end, abs_end),
+                        abs_start - cl.source_in_ms,
+                        extra_gain_db + cl.gain_db,
+                        depth + 1u32,
+                        mut out_clips,
+                    )
+                    break
+                }
+            }
+            continue
+        }
+
+        let tk = track_kind_of(proj, cl.track_id)
+        if tk != "audio" && tk != "video" && tk != "overlay" { continue }
+        if !audio_track_is_audible(proj, cl.track_id) { continue }
+        let .Some((_aid, path, is_img, asset_dur, has_aud)) = find_asset_info(proj, cl.asset_id, false) else {
+            continue
+        }
+        if is_img || path.is_empty() { continue }
+        if tk != "audio" && !has_aud { continue }
+
+        let tr_opt = find_track_by_id(proj, cl.track_id)
+        let role = if tr_opt is .Some(tr) { tr.role.clone() } else { "dialogue" }
+        let bus_id = if tr_opt is .Some(tr) { tr.bus_id.clone() } else { "bus_master" }
+        let tr_gain = if tr_opt is .Some(tr) { tr.gain_db } else { 0.0 }
+        let tr_pan = if tr_opt is .Some(tr) { tr.pan } else { 0.0 }
+
+        // Trim clip interval to export window [range_start, range_end]
+        let eff_start = std.num.max(abs_start, range_start)
+        let eff_end = std.num.min(abs_end, range_end)
+        if eff_end <= eff_start { continue }
+        let lead_trim = eff_start - abs_start
+        let eff_src_in = eval_clip_source_time(cl, lead_trim, asset_dur)
+
+        // Incorporate overlap crossfade durations & equal-power curve
+        let fi_ms = cl.fade_in_ms
+        let fo_ms = cl.fade_out_ms
+        let fi_curve = cl.fade_in_curve.clone()
+        let fo_curve = cl.fade_out_curve.clone()
+        for ov in overlaps {
+            if ov.in_clip_id == cl.id && ov.duration_ms > fi_ms {
+                fi_ms = ov.duration_ms
+                fi_curve = ov.audio_curve.clone()
+            } else if ov.out_clip_id == cl.id && ov.duration_ms > fo_ms {
+                fo_ms = ov.duration_ms
+                fo_curve = ov.audio_curve.clone()
+            }
+        }
+
+        // Merge clip EQ/FX with track EQ/FX
+        let merged_eq_enabled = cl.eq_enabled
+        let merged_eq: Vec<EqBand> = cl.eq_bands.clone()
+        let merged_fx: Vec<AudioFxNode> = cl.audio_fx.clone()
+        if tr_opt is .Some(tr) {
+            if tr.eq_enabled {
+                merged_eq_enabled = true
+                for b in tr.eq_bands { merged_eq.push(b.clone()) }
+            }
+            for fx in tr.audio_fx { merged_fx.push(fx.clone()) }
+        }
+
+        out_clips.push(AudioMixClip {
+            id: cl.id.clone()
+            track_id: cl.track_id.clone()
+            role: move role
+            bus_id: move bus_id
+            path: move path
+            start_ms: eff_start - range_start
+            end_ms: eff_end - range_start
+            source_in_ms: eff_src_in
+            speed_rate: cl.speed_rate
+            preserve_pitch: cl.preserve_pitch
+            reversed: cl.reversed
+            gain_db: cl.gain_db + tr_gain + extra_gain_db
+            pan: std.f64.clamp(cl.pan + tr_pan, -1.0, 1.0)
+            fade_in_ms: fi_ms
+            fade_out_ms: fo_ms
+            fade_in_curve: move fi_curve
+            fade_out_curve: move fo_curve
+            channel_mode: cl.audio_channel_mode.clone()
+            invert_phase: cl.invert_phase
+            pitch_semitones: cl.pitch_semitones
+            volume_points: cl.volume_points.clone()
+            pan_points: cl.pan_points.clone()
+            eq_enabled: merged_eq_enabled
+            eq_bands: move merged_eq
+            audio_fx: move merged_fx
+        })
+    }
+}
+
+/// Builds the complete multi-track `AudioMixGraph` JSON descriptor for `clippa_native_export_begin_mix`.
+pub fn build_audio_mix_graph(
+    proj: ProjectData,
+    start_ms: i64,
+    end_ms: i64,
+    export_stems: bool,
+    stem_dir: str,
+    stem_roles: Vec<str>,
+) -> AudioMixGraph {
+    let safe_start = std.num.max(0, start_ms)
+    let safe_end = if end_ms > safe_start { end_ms } else { std.num.max(safe_start + 500, proj.duration_ms) }
+    let dur_ms = safe_end - safe_start
+
+    let clips: Vec<AudioMixClip> = []
+    collect_mix_clips_recursive(proj, safe_start, safe_end, 0, 0.0, 0u32, mut clips)
+
+    // Legacy fallback: if no clip audio exists at all, fall back to `proj.video_path`
+    if clips.is_empty() {
+        if proj.video_path is .Some(vp) && !vp.is_empty() {
+            clips.push(AudioMixClip {
+                id: "_legacy_audio"
+                track_id: "trk_v1"
+                role: "dialogue"
+                bus_id: "bus_dialogue"
+                path: vp.clone()
+                start_ms: 0
+                end_ms: dur_ms
+                source_in_ms: safe_start
+            })
+        }
+    }
+
+    let buses = if proj.audio_buses.is_empty() { default_audio_buses() } else { proj.audio_buses.clone() }
+    AudioMixGraph {
+        start_ms: safe_start
+        dur_ms: dur_ms
+        sample_rate: 48000u32
+        master: proj.audio_master
+        export_stems: export_stems
+        stem_dir: stem_dir.clone()
+        stem_roles: stem_roles.clone()
+        buses: move buses
+        clips: move clips
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Unified Direct2D/CPU Frame Compositor (driven directly by evaluate_project_frame)
+// -----------------------------------------------------------------------------
+
+priv fn draw_eval_video_layer(layer: EvalVideoLayer) needs { ClippaNative } {
+    let spec = eval_layer_to_native_spec(layer)
+    let pb = std.bytes.of_str(layer.path)
+    let is_img_u32: u32 = if layer.is_image { 1u32 } else { 0u32 }
+    let fx_str = if layer.has_advanced_fx { std.json.encode(layer.fx) } else { "" }
+    let fxb = std.bytes.of_str(fx_str)
+
+    if layer.fade_transition is .Some(ft) {
+        let tr_str = std.json.encode(ft)
+        let trb = std.bytes.of_str(tr_str)
+        let empty_b: Vec<u8> = []
+        let empty_spec = NativeLayerDraw {}
+        if layer.fade_transition_is_in {
+            let _ = ClippaNative.draw_transition_layer(
+                empty_b.view_of(), 0u64, 0u32, empty_spec, empty_b.view_of(), 0u64,
+                pb.view_of(), pb.len(), is_img_u32, spec, fxb.view_of(), fxb.len(),
+                trb.view_of(), trb.len(), layer.fade_transition_progress.to_f32(),
+            )
+        } else {
+            let _ = ClippaNative.draw_transition_layer(
+                pb.view_of(), pb.len(), is_img_u32, spec, fxb.view_of(), fxb.len(),
+                empty_b.view_of(), 0u64, 0u32, empty_spec, empty_b.view_of(), 0u64,
+                trb.view_of(), trb.len(), layer.fade_transition_progress.to_f32(),
+            )
+        }
+        return
+    }
+
+    if layer.has_advanced_fx {
+        let _ = ClippaNative.draw_media_layer_ex(pb.view_of(), pb.len(), is_img_u32, spec, fxb.view_of(), fxb.len())
+    } else {
+        let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), is_img_u32, spec)
+    }
+}
+
+priv fn draw_eval_transition_layer(tr: EvalTransitionLayer) needs { ClippaNative } {
+    let out_spec = eval_layer_to_native_spec(tr.out_layer)
+    let in_spec = eval_layer_to_native_spec(tr.in_layer)
+    let out_pb = std.bytes.of_str(tr.out_layer.path)
+    let in_pb = std.bytes.of_str(tr.in_layer.path)
+    let out_fx_str = if tr.out_layer.has_advanced_fx { std.json.encode(tr.out_layer.fx) } else { "" }
+    let in_fx_str = if tr.in_layer.has_advanced_fx { std.json.encode(tr.in_layer.fx) } else { "" }
+    let out_fxb = std.bytes.of_str(out_fx_str)
+    let in_fxb = std.bytes.of_str(in_fx_str)
+    let tr_str = std.json.encode(TransitionPayload { kind: tr.kind.clone(), params: tr.params.clone() })
+    let trb = std.bytes.of_str(tr_str)
+
+    let _ = ClippaNative.draw_transition_layer(
+        out_pb.view_of(), out_pb.len(), if tr.out_layer.is_image { 1u32 } else { 0u32 },
+        out_spec, out_fxb.view_of(), out_fxb.len(),
+        in_pb.view_of(), in_pb.len(), if tr.in_layer.is_image { 1u32 } else { 0u32 },
+        in_spec, in_fxb.view_of(), in_fxb.len(),
+        trb.view_of(), trb.len(), tr.progress.to_f32(),
+    )
+}
+
 /// Evaluates the ENTIRE scene graph at `now_ms` into `out_rgba` using the single unified
-/// Direct2D/DirectWrite/WIC/FFmpeg pipeline (100% WYSIWYG parity between preview & export).
+/// `evaluate_project_frame` + Direct2D/DirectWrite/WIC/FFmpeg pipeline (100% WYSIWYG parity).
 priv fn composite_frame_rgba(
     proj: ProjectData,
     now_ms: i64,
@@ -692,138 +2056,57 @@ priv fn composite_frame_rgba(
     let hf = out_h.to_f32()
     let speech = sample_speech_level(waveform_peaks, now_ms, proj.duration_ms)
 
-    // Aggregate active adjustment FX layers (sat/contrast/tint/invert/vignette/static/dip-black)
-    let fx_sat: f32 = 1.0
-    let fx_con: f32 = 1.0
-    let fx_bri: f32 = 0.0
-    let fx_tint_rgb: u32 = 0xFF1A1Au32
-    let fx_tint_str: f32 = 0.0
-    let fx_invert: u32 = 0u32
-    let fx_vig_mode: u32 = 0u32
-    let fx_vig_str: f32 = 0.0
-    let fx_fade_black: f32 = 0.0
-    let fx_fade_white: f32 = 0.0
-    let fx_static: f32 = 0.0
-
     if !subs_only {
-        for cl in proj.clips {
-            if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
-            if !track_is_visible(proj, cl.track_id) { continue }
-            if track_kind_of(proj, cl.track_id) != "fx" { continue }
+        // Export always uses full-resolution original media (use_proxies = false)
+        let eval = evaluate_project_frame_depth(proj, now_ms, out_w, out_h, speech, false, 0u32)
 
-            fx_sat = fx_sat * cl.saturation.to_f32()
-            fx_con = fx_con * cl.contrast.to_f32()
-            fx_bri = fx_bri + cl.brightness.to_f32()
-            if cl.tint_strength > 0.01 {
-                fx_tint_rgb = parse_hex_rgb24(cl.tint_color)
-                fx_tint_str = std.f32.max(fx_tint_str, cl.tint_strength.to_f32())
+        // Merge-draw video layers and paired transitions in strict z_order
+        let vi: u64 = 0u64
+        let ti: u64 = 0u64
+        let trs = eval.transitions.clone()
+        trs.sort_by { a, b =>
+            if a.z_order < b.z_order {
+                Ordering.Less
+            } else if a.z_order > b.z_order {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
             }
-            if cl.invert_cursed { fx_invert = 1u32 }
-            if cl.vignette_mode == "torn" {
-                fx_vig_mode = 2u32
-                fx_vig_str = std.f32.max(fx_vig_str, cl.vignette_strength.to_f32())
-            } else if cl.vignette_mode == "soft" {
-                if fx_vig_mode == 0u32 { fx_vig_mode = 1u32 }
-                fx_vig_str = std.f32.max(fx_vig_str, cl.vignette_strength.to_f32())
-            }
-            let elapsed = now_ms - cl.start_ms
-            let dur = if cl.end_ms > cl.start_ms { cl.end_ms - cl.start_ms } else { 500 }
-            if cl.transition_in == "tv_static" {
-                fx_static = std.f32.max(fx_static, 0.85)
-            }
-            if cl.transition_in == "dip_black" && cl.transition_in_ms > 0 && elapsed < cl.transition_in_ms {
-                fx_fade_black = std.f32.max(fx_fade_black, elapsed.to_f32() / cl.transition_in_ms.to_f32())
-            }
-            let rem = cl.end_ms - now_ms
-            if cl.transition_out == "dip_black" && cl.transition_out_ms > 0 && rem < cl.transition_out_ms {
-                fx_fade_black = std.f32.max(fx_fade_black, rem.to_f32() / cl.transition_out_ms.to_f32())
-            }
-            if cl.transition_in == "dip_white" && dur > 0 {
-                let half = dur.to_f32() * 0.5
-                let dist = (elapsed.to_f32() - half).abs()
-                fx_fade_white = std.f32.max(fx_fade_white, std.f32.clamp(1.0 - dist / half, 0.0, 1.0))
+        }
+        while vi < eval.video_layers.len() || ti < trs.len() {
+            if vi < eval.video_layers.len() && (ti >= trs.len() || eval.video_layers[vi].z_order <= trs[ti].z_order) {
+                draw_eval_video_layer(eval.video_layers[vi])
+                vi += 1u64
+            } else {
+                draw_eval_transition_layer(trs[ti])
+                ti += 1u64
             }
         }
 
-        // Pass 1: Video base tracks
-        let drew_any_video = false
-        for cl in proj.clips {
-            if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
-            if !track_is_visible(proj, cl.track_id) { continue }
-            if track_kind_of(proj, cl.track_id) != "video" { continue }
-            if find_asset_path_and_kind(proj, cl.asset_id) is .Some((path, is_img)) {
-                let spec = compute_layer_draw_spec(cl, wf, hf, now_ms, speech)
-                // Combine active FX adjustment layer grading
-                spec.saturation = spec.saturation * fx_sat
-                spec.contrast = spec.contrast * fx_con
-                spec.brightness = spec.brightness + fx_bri
-                if fx_tint_str > spec.tint_strength {
-                    spec.tint_rgb = fx_tint_rgb
-                    spec.tint_strength = fx_tint_str
-                }
-                if fx_invert != 0u32 { spec.invert_cursed = 1u32 }
-                if find_track_motion(proj, cl.track_id) is .Some(tm) && tm.enabled {
-                    let mv = evaluate_motion_at(tm, now_ms)
-                    apply_track_motion_to_layer(mut spec, mv, wf, hf)
-                }
-
-                let pb = std.bytes.of_str(path)
-                let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), if is_img { 1u32 } else { 0u32 }, spec)
-                drew_any_video = true
-            }
+        // Post-FX (vignette / torn frame / dip-to-black / dip-to-white / TV static)
+        let vig_mode: u32 = if eval.adjustment_fx.vignette_mode == "torn" {
+            2u32
+        } else if eval.adjustment_fx.vignette_mode == "soft" {
+            1u32
+        } else {
+            0u32
         }
-
-        // Fallback to legacy `proj.video_path` if no V1 clip exists yet
-        if !drew_any_video {
-            if proj.video_path is .Some(vp) && !vp.is_empty() {
-                let spec = NativeLayerDraw {
-                    source_time_ms: now_ms
-                    dst_w: wf
-                    dst_h: hf
-                    saturation: fx_sat
-                    contrast: fx_con
-                    brightness: fx_bri
-                    tint_rgb: fx_tint_rgb
-                    tint_strength: fx_tint_str
-                    invert_cursed: fx_invert
-                }
-                let pb = std.bytes.of_str(vp)
-                let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), 0u32, spec)
-            }
-        }
-
-        // Pass 2: Overlay / PiP / Meme / Reactive Collab Avatar tracks
-        for cl in proj.clips {
-            if now_ms < cl.start_ms || now_ms >= cl.end_ms { continue }
-            if !track_is_visible(proj, cl.track_id) { continue }
-            if track_kind_of(proj, cl.track_id) != "overlay" { continue }
-            if find_asset_path_and_kind(proj, cl.asset_id) is .Some((path, is_img)) {
-                let spec = compute_layer_draw_spec(cl, wf, hf, now_ms, speech)
-                if find_track_motion(proj, cl.track_id) is .Some(tm) && tm.enabled {
-                    let mv = evaluate_motion_at(tm, now_ms)
-                    apply_track_motion_to_layer(mut spec, mv, wf, hf)
-                }
-                let pb = std.bytes.of_str(path)
-                let _ = ClippaNative.draw_media_layer(pb.view_of(), pb.len(), if is_img { 1u32 } else { 0u32 }, spec)
-            }
-        }
-
-        // Pass 3: Post-FX (vignette / torn frame / dip-to-black / TV static)
         let _ = ClippaNative.apply_post_fx(
-            fx_vig_mode, fx_vig_str,
-            fx_fade_black, fx_fade_white,
-            fx_static,
+            vig_mode, eval.adjustment_fx.vignette_strength.to_f32(),
+            eval.adjustment_fx.fade_black.to_f32(), eval.adjustment_fx.fade_white.to_f32(),
+            eval.adjustment_fx.tv_static.to_f32(),
             (now_ms / 33).to_u32() ^ 0x5A5Au32,
         )
     }
 
-    // Pass 4: Kinetic Multi-Stroke Subtitles (with automatic vertical collision stacking & avatar safe-zone)
+    // Pass 4: Kinetic Multi-Stroke Subtitles
     let sx_ref = wf / 1920.0
     let sy_ref = hf / 1080.0
     let bottom_stack_idx: f32 = 0.0
     let top_stack_idx: f32 = 0.0
 
     for sub in proj.subtitles {
+        if sub.disabled { continue }
         if now_ms < sub.start_ms || now_ms > sub.end_ms { continue }
         if sub.text.trim().is_empty() { continue }
         if sub.track_id is .Some(tid) && !track_is_visible(proj, tid) { continue }
@@ -880,7 +2163,6 @@ priv fn composite_frame_rgba(
         } else if align_h == 2u32 {
             base_x = wf - pos.margin_right.to_f32() * sx_ref
         } else if pos.avoid_avatar_zone && pos.vertical == "bottom" {
-            // Subtle shift left + width clamp so dialogue clears bottom-right Live2D corner
             base_x = wf * 0.44
             max_w = wf * 0.72
         }

@@ -517,8 +517,46 @@ export class InspectorView {
       });
     } else if (tab === "transitions") {
       this.leftMeta.textContent = "17 presets";
+      if (!this.app.project.prefs) this.app.project.prefs = {};
+      const prefs = this.app.project.prefs;
+      const ctoBar = el("div", {
+        style: "display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--border);background:var(--bg-elevated);",
+      }, [
+        el("span", { style: "font-size:12px;color:var(--text-sec);font-weight:600", text: "Cut-to-Overlap:" }),
+        el("input", {
+          type: "number",
+          class: "text-input",
+          style: "width:68px;height:26px;padding:0 6px;font-family:var(--font-mono)",
+          min: 100,
+          max: 5000,
+          step: 50,
+          value: prefs.cut_to_overlap_ms ?? 500,
+          "aria-label": "Cut-to-Overlap duration in milliseconds",
+          "data-tip": "Cut-to-Overlap Duration::Default overlap length (ms) when dropping a transition on a hard cut or pressing NumPad /",
+          onChange: (e) => {
+            prefs.cut_to_overlap_ms = Math.max(100, Math.min(5000, Number(e.target.value) || 500));
+            this.app.commitProject("Set Cut-to-Overlap duration");
+          },
+        }),
+        el("select", {
+          class: "select-input",
+          style: "height:26px;padding:0 6px;flex:1;min-width:96px",
+          "aria-label": "Cut-to-Overlap alignment",
+          "data-tip": "Cut-to-Overlap Alignment::Place newly created overlap centered on cut, before cut, or after cut",
+          onChange: (e) => {
+            prefs.cut_to_overlap_align = e.target.value;
+            this.app.commitProject("Set Cut-to-Overlap alignment");
+          },
+        }, [
+          ["center", "Centered"],
+          ["before", "Before Cut"],
+          ["after", "After Cut"],
+        ].map(([v, t]) => el("option", { value: v, text: t, selected: (prefs.cut_to_overlap_align || "center") === v }))),
+      ]);
+      const browserMount = el("div", { style: "flex:1;min-height:0" });
+      this.leftBody.append(ctoBar, browserMount);
       this._leftDisposer = renderTransitionsBrowser(
-        this.leftBody,
+        browserMount,
         (descriptor) => {
           this.app.draggingTransition = descriptor;
           document.querySelectorAll(".tl-lane").forEach((l) => l.classList.add("trans-dragging"));
@@ -1103,6 +1141,29 @@ export class InspectorView {
         this.makeParamRow({ label: "Rotation", tooltip: "Rotate clip around center", value: clip.rotation_deg ?? 0, defaultValue: 0, min: -180, max: 180, step: 0.5, unit: "°", decimals: 1, onLive: (v) => { clip.rotation_deg = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Rotate clip") }),
         this.makeParamRow({ label: "Opacity", tooltip: "Layer opacity", value: clip.opacity ?? 1, defaultValue: 1, min: 0, max: 1, step: 0.02, unit: "", decimals: 2, onLive: (v) => { clip.opacity = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust clip opacity") }),
         this.makeParamRow({ label: "Corner Radius", tooltip: "Rounded PiP / overlay corners", value: clip.corner_radius ?? 0, defaultValue: 0, min: 0, max: 120, step: 2, unit: "px", decimals: 0, onLive: (v) => { clip.corner_radius = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust corner radius") }),
+        el("div", { class: "ctrl-row" }, [
+          el("label", { class: "ctrl-label", text: "Slow-Mo Resample" }),
+          el("select", {
+            class: "select-input",
+            "data-tip": "Slow-Motion Frame Synthesis::Choose Nearest Frame (Off), Frame Blend, or Optical Flow motion-compensated interpolation on export",
+            onChange: (e) => {
+              clip.resample_mode = e.target.value;
+              this.app.commitProject(`Set resample mode: ${e.target.value}`);
+            },
+          }, [
+            ["off", "Off (Nearest Frame)"],
+            ["frame_blend", "Frame Blend"],
+            ["optical_flow", "Optical Flow (Motion Synthesis)"],
+          ].map(([v, t]) => el("option", { value: v, text: t, selected: (clip.resample_mode || "off") === v }))),
+        ]),
+        el("div", { class: "action-strip" }, [
+          el("button", {
+            class: "btn compact",
+            text: "Trim Event to Include All Frames",
+            "data-tip": "Trim to All Frames::Auto-resize clip length to expose all remaining source frames after speed/velocity changes",
+            onClick: () => this.app.trimClipToAllFrames(clip),
+          }),
+        ]),
       ])
     );
 
@@ -1352,6 +1413,7 @@ export class InspectorView {
       // 2. Stackable Event FX Chain (fx_color.js)
       const fxMount = el("div");
       const fxDisp = renderFxChainUi(fxMount, clip.fx_chain || [], this.app.project.fx_presets || [], {
+        getLocalTimeMs: () => Math.max(0, Math.round(this.app.playheadMs - clip.start_ms)),
         onLive: (nextChain) => {
           clip.fx_chain = nextChain;
           this.app.preview.renderStageAt(this.app.playheadMs);
@@ -1405,7 +1467,7 @@ export class InspectorView {
         },
       });
       if (cDisp) this._rightDisposers.push(cDisp);
-      this.inspBody.appendChild(makeAccordion("Color Curves (Luma / RGB)", Boolean(clip.color_curves?.enabled), [curvesMount]));
+      this.inspBody.appendChild(makeAccordion("Color Curves (Luma / RGB / Hue)", Boolean(clip.color_curves?.enabled), [curvesMount]));
 
       // 5. .cube 3D LUT Support
       const fileInp = el("input", {
@@ -1653,7 +1715,13 @@ export class InspectorView {
             class: "btn compact",
             text: "Analyze Peak / LUFS",
             "data-tip": "Analyze Audio::Measure clip peak dB and integrated LUFS via FFmpeg ebur128",
-            onClick: () => this.app.analyzeClipAudio(targetClip),
+            onClick: () => this.app.analyzeClipAudio(targetClip, false),
+          }),
+          el("button", {
+            class: "btn compact primary",
+            text: `Normalize (${Number(am.target_lufs ?? -14).toFixed(0)} LUFS)`,
+            "data-tip": "One-Click Normalize::Measure integrated LUFS and set clip gain to reach your selected loudness target",
+            onClick: () => this.app.analyzeClipAudio(targetClip, true),
           }),
           el("button", {
             class: "btn compact",
@@ -1663,8 +1731,136 @@ export class InspectorView {
           }),
         ]),
       ];
+
+      // Per-Component (Left / Right) Independent Channel Processing (Section 9J)
+      const ensureComp = (chName) => {
+        if (!Array.isArray(targetClip.audio_components)) targetClip.audio_components = [];
+        let c = targetClip.audio_components.find((x) => x.channel === chName);
+        if (!c) {
+          c = { channel: chName, enabled: true, gain_db: 0, eq_enabled: false, eq_bands: [], voice_isolation: 0, noise_removal: 0, hum_removal: 0 };
+          targetClip.audio_components.push(c);
+        }
+        return c;
+      };
+      const compL = ensureComp("left");
+      const compR = ensureComp("right");
+      const compRows = [];
+      for (const [lbl, comp] of [["Left Channel (L)", compL], ["Right Channel (R)", compR]]) {
+        compRows.push(
+          el("label", { class: "toggle-row", "data-tip": `${lbl} Component::Enable or mute this individual audio channel independently` }, [
+            el("span", { text: lbl }),
+            el("input", {
+              type: "checkbox",
+              class: "switch-input",
+              role: "switch",
+              checked: comp.enabled !== false,
+              onChange: (e) => { comp.enabled = e.target.checked; this.app.commitProject(`Toggle ${lbl}`); },
+            }),
+          ]),
+          this.makeParamRow({
+            label: `${lbl.split(" ")[0]} Gain`,
+            value: comp.gain_db ?? 0,
+            defaultValue: 0,
+            min: -24,
+            max: 12,
+            step: 0.5,
+            unit: "dB",
+            decimals: 1,
+            onLive: (v) => { comp.gain_db = v; },
+            onCommit: () => this.app.commitProject(`Adjust ${lbl} gain`),
+          }),
+          this.makeParamRow({
+            label: `${lbl.split(" ")[0]} Noise / Hum`,
+            value: (comp.noise_removal ?? 0) * 100,
+            defaultValue: 0,
+            min: 0,
+            max: 100,
+            step: 5,
+            unit: "%",
+            decimals: 0,
+            onLive: (v) => { comp.noise_removal = v / 100; comp.hum_removal = v / 100; },
+            onCommit: () => this.app.commitProject(`Adjust ${lbl} cleanup`),
+          })
+        );
+      }
+
       this.inspBody.appendChild(makeAccordion("Channel Config, Pitch & Analysis", false, chBody));
+      this.inspBody.appendChild(makeAccordion("Audio Components (Per-Channel L / R)", false, compRows));
     }
+
+    // 4B. Reorderable Audio FX Chain & Saveable Presets (Section 4E1)
+    if (!Array.isArray(fxOwner.audio_fx)) fxOwner.audio_fx = [];
+    const afxPresets = (proj.fx_presets || []).filter((p) => p.kind === "audio_fx");
+    const afxRows = [
+      el("div", { class: "action-strip" }, [
+        el("select", {
+          class: "select-input",
+          style: "flex:1;height:28px",
+          "aria-label": "Apply audio FX preset",
+          onChange: (e) => {
+            const p = afxPresets.find((x) => x.id === e.target.value);
+            if (!p) return;
+            fxOwner.audio_fx = structuredClone(p.audio_fx || []);
+            e.target.value = "";
+            this.app.commitProject(`Apply Audio FX Preset: ${p.name}`);
+          },
+        }, [
+          el("option", { value: "", text: afxPresets.length ? "Apply Audio FX Preset…" : "No Audio FX Presets" }),
+          ...afxPresets.map((p) => el("option", { value: p.id, text: p.name })),
+        ]),
+        el("button", {
+          class: "btn compact",
+          text: "Save Chain",
+          "data-tip": "Save Audio FX Preset::Save current audio FX chain order and settings as a reusable preset",
+          onClick: () => {
+            const name = window.prompt("Audio FX Preset name:", `Voice Chain ${(afxPresets.length || 0) + 1}`);
+            if (!name || !name.trim()) return;
+            if (!proj.fx_presets) proj.fx_presets = [];
+            proj.fx_presets.push({
+              id: `afxp_${Date.now()}`,
+              name: name.trim(),
+              kind: "audio_fx",
+              audio_fx: structuredClone(fxOwner.audio_fx || []),
+            });
+            this.app.commitProject(`Save Audio FX Preset: ${name.trim()}`);
+          },
+        }),
+      ]),
+      ...(fxOwner.audio_fx.length
+        ? fxOwner.audio_fx.map((fx, idx) =>
+            el("div", { style: "display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:5px;background:var(--bg-elevated)" }, [
+              el("input", {
+                type: "checkbox",
+                checked: Boolean(fx.enabled),
+                "aria-label": `Toggle ${fx.kind}`,
+                onChange: (e) => { fx.enabled = e.target.checked; this.app.commitProject(`Toggle ${fx.kind}`); },
+              }),
+              el("span", { style: "flex:1;font-size:12px;color:var(--text);font-weight:600", text: String(fx.kind || "fx").replace(/_/g, " ") }),
+              el("button", {
+                class: "btn compact",
+                text: "↑",
+                disabled: idx === 0,
+                onClick: () => {
+                  const arr = fxOwner.audio_fx;
+                  [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+                  this.app.commitProject("Reorder audio FX up");
+                },
+              }),
+              el("button", {
+                class: "btn compact",
+                text: "↓",
+                disabled: idx === fxOwner.audio_fx.length - 1,
+                onClick: () => {
+                  const arr = fxOwner.audio_fx;
+                  [arr[idx + 1], arr[idx]] = [arr[idx], arr[idx + 1]];
+                  this.app.commitProject("Reorder audio FX down");
+                },
+              }),
+            ])
+          )
+        : [el("div", { class: "panel-meta", text: "Enable any Voice Cleanup, Dynamics, or Creative FX below to manage chain order." })]),
+    ];
+    this.inspBody.appendChild(makeAccordion(`Audio FX Chain Order (${fxOwner.audio_fx.filter((x) => x.enabled).length} active)`, false, afxRows));
 
     // 5. Creative Audio FX (Reverb, Delay/Echo, Distortion, Bitcrusher)
     const rev = this.ensureAudioFxNode(fxOwner, "reverb");
@@ -1777,13 +1973,39 @@ export class InspectorView {
             onChange: (e) => { am.scream_compressor = e.target.checked; this.app.commitProject("Toggle peak limiter"); },
           }),
         ]),
-        el("label", { class: "toggle-row", "data-tip": "YouTube Loudness Normalization::Matches integrated export loudness to -14 LUFS broadcast target" }, [
-          el("span", { text: "Normalize Loudness (-14 LUFS)" }),
+        el("label", { class: "toggle-row", "data-tip": "Loudness Normalization::Normalize final rendered mix to your target LUFS loudness" }, [
+          el("span", { text: `Normalize Loudness (${Number(am.target_lufs ?? -14).toFixed(1)} LUFS)` }),
           el("input", {
             type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(am.normalize_lufs),
             onChange: (e) => { am.normalize_lufs = e.target.checked; this.app.commitProject("Toggle LUFS normalization"); },
           }),
         ]),
+        this.makeParamRow({
+          label: "Target Loudness",
+          tooltip: "Delivery LUFS target (-14 YouTube/Twitch, -16 Podcasts, -23 Broadcast)",
+          value: am.target_lufs ?? -14,
+          defaultValue: -14,
+          min: -24,
+          max: -6,
+          step: 0.5,
+          unit: " LUFS",
+          decimals: 1,
+          onLive: (v) => { am.target_lufs = v; },
+          onCommit: () => this.app.commitProject("Set target LUFS"),
+        }),
+        this.makeParamRow({
+          label: "True-Peak Ceiling",
+          tooltip: "Hard true-peak output ceiling in dBTP",
+          value: am.limiter_ceiling_dbtp ?? -1.0,
+          defaultValue: -1.0,
+          min: -6,
+          max: -0.1,
+          step: 0.1,
+          unit: " dBTP",
+          decimals: 1,
+          onLive: (v) => { am.limiter_ceiling_dbtp = v; },
+          onCommit: () => this.app.commitProject("Set true-peak ceiling"),
+        }),
       ])
     );
   }

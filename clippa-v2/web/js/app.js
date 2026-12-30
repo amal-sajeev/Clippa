@@ -20,6 +20,7 @@ import {
   openSilenceDetectDialog,
   openSceneDetectDialog,
   openBeatDetectDialog,
+  openVisualSearchDialog,
   createRegionFromSelection,
   openRegionsAndBatchExportDialog,
   getAllRenderPresets,
@@ -355,6 +356,7 @@ class ClippaStudio {
     this.quantizeFrames = prefs.quantize_frames !== false;
     this.useProxies = Boolean(prefs.use_proxies);
     this.ignoreGrouping = Boolean(prefs.ignore_grouping);
+    this.lockEnvelopes = prefs.lock_envelopes !== false;
     this.focusRole = prefs.focus_role || "all";
 
     document.getElementById("btn-undo").disabled = !this.canUndo;
@@ -501,6 +503,7 @@ class ClippaStudio {
     toggleActive("btn-tl-env-pan", this.showPanEnv);
     toggleActive("btn-tl-env-vel", this.showVelocityEnv);
     toggleActive("btn-tl-skim", this.skimEnabled);
+    toggleActive("btn-tl-lock-env", this.lockEnvelopes !== false);
     toggleActive("btn-tl-ignore-grp", this.ignoreGrouping);
     toggleActive("btn-audio-scrub", this.audioScrubEnabled);
     toggleActive("btn-safe-guides", this.showSafeGuides);
@@ -1200,20 +1203,136 @@ class ClippaStudio {
     this.commitProject("Expand audio for J/L cut");
   }
 
-  async analyzeClipAudio(clip) {
+  async analyzeClipAudio(clip, applyNormalize = false) {
     if (!clip?.asset_id) return;
-    await this.runAction("Analyze Audio", async () => {
+    await this.runAction(applyNormalize ? "Normalize Clip Audio" : "Analyze Audio", async () => {
       const res = await api.analyzeAudio({
         asset_id: clip.asset_id,
         start_ms: clip.source_in_ms || 0,
         dur_ms: clip.end_ms - clip.start_ms,
       });
       if (res) {
-        const lufs = Number(res.lufs ?? res.integrated_lufs ?? -18).toFixed(1);
-        const peak = Number(res.peak_db ?? res.true_peak_db ?? -3).toFixed(1);
-        this.setStatus(`Audio Analysis: ${lufs} LUFS · Peak ${peak} dB`, "ok");
+        const lufs = Number(res.lufs ?? res.integrated_lufs ?? -18);
+        const peak = Number(res.peak_db ?? res.true_peak_db ?? -3);
+        if (applyNormalize && Number.isFinite(lufs) && lufs > -70) {
+          const target = Number(this.project.audio_master?.target_lufs ?? -14);
+          const delta = Math.max(-24, Math.min(18, target - lufs));
+          clip.gain_db = Number(Math.max(-24, Math.min(12, (Number(clip.gain_db) || 0) + delta)).toFixed(1));
+          await this.commitProject(`Normalize clip to ${target.toFixed(1)} LUFS`);
+          this.setStatus(`Normalized: ${lufs.toFixed(1)} → ${target.toFixed(1)} LUFS (Gain ${clip.gain_db >= 0 ? "+" : ""}${clip.gain_db} dB)`, "ok");
+        } else {
+          this.setStatus(`Audio Analysis: ${lufs.toFixed(1)} LUFS · Peak ${peak.toFixed(1)} dB`, "ok");
+        }
       }
     });
+  }
+
+  async trimClipToAllFrames(clip) {
+    const target = clip || this.getEditingScopeProject().clips.find((c) => c.id === this.selectedClipId);
+    if (!target) return;
+    const asset = (this.project.assets || []).find((a) => a.id === target.asset_id);
+    if (!asset?.duration_ms) {
+      this.setStatus("Clip has no source asset duration", "err");
+      return;
+    }
+    const remSrc = Math.max(120, asset.duration_ms - (target.source_in_ms || 0));
+    const rate = Math.max(0.05, Math.abs(Number(target.speed_rate) || 1));
+    target.end_ms = target.start_ms + Math.max(120, Math.round(remSrc / rate));
+    await this.commitProject("Trim event to include all frames");
+    this.setStatus(`Extended "${target.label}" to include all remaining source frames`, "ok");
+  }
+
+  smartSplit() {
+    if (this.rangeInMs != null && this.rangeOutMs != null && this.rangeOutMs > this.rangeInMs + 40) {
+      const scopeProj = this.getEditingScopeProject();
+      const inMs = Math.round(this.rangeInMs);
+      const outMs = Math.round(this.rangeOutMs);
+      const removed = outMs - inMs;
+      const selIds = this.selectedClipIds.size > 0 ? this.selectedClipIds : null;
+      const nextClips = [];
+      const affectedTracks = new Set();
+      let changed = false;
+
+      for (const cl of scopeProj.clips) {
+        if ((selIds && !selIds.has(cl.id)) || cl.locked || cl.end_ms <= inMs || cl.start_ms >= outMs) {
+          nextClips.push(cl);
+          continue;
+        }
+        changed = true;
+        affectedTracks.add(cl.track_id);
+        if (cl.start_ms < inMs - 40) {
+          nextClips.push({ ...structuredClone(cl), end_ms: inMs });
+        }
+        if (cl.end_ms > outMs + 40) {
+          const right = structuredClone(cl);
+          right.id = `clp_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+          const trimDelta = outMs - cl.start_ms;
+          right.source_in_ms = Math.max(0, Math.round((cl.source_in_ms || 0) + trimDelta * Math.abs(cl.speed_rate || 1)));
+          right.start_ms = outMs;
+          nextClips.push(right);
+        }
+      }
+      if (changed) {
+        scopeProj.clips = nextClips;
+        this.applyLocalRipple(outMs, -removed, [...affectedTracks], this.rippleScope);
+        this.rangeInMs = null;
+        this.rangeOutMs = null;
+        this.commitProject("Smart Split & extract range");
+        return;
+      }
+    }
+    this.splitAtCursor();
+  }
+
+  showRolesManagerMenu(x, y) {
+    if (!this.project.prefs) this.project.prefs = {};
+    const prefs = this.project.prefs;
+    if (!Array.isArray(prefs.disabled_roles)) prefs.disabled_roles = [];
+    const defaultRoles = ["dialogue", "main_video", "pip", "bgm", "music", "game", "sfx", "fx"];
+    const order = Array.isArray(prefs.role_order) && prefs.role_order.length ? [...prefs.role_order] : [...defaultRoles];
+    const items = [
+      {
+        label: prefs.show_audio_lanes === false ? "Show Audio Lanes" : "Hide Audio Lanes ✓",
+        kbd: "",
+        run: () => {
+          prefs.show_audio_lanes = prefs.show_audio_lanes === false;
+          this.commitProject(prefs.show_audio_lanes ? "Show audio lanes" : "Hide audio lanes");
+        },
+      },
+      "sep",
+      ...order.map((role, idx) => {
+        const disabled = prefs.disabled_roles.includes(role);
+        return {
+          label: `${disabled ? "☐" : "☑"} Role: ${role.toUpperCase()} ${disabled ? "(Disabled)" : "(Active)"}`,
+          kbd: idx > 0 ? "Toggle" : "Top",
+          run: () => {
+            if (disabled) prefs.disabled_roles = prefs.disabled_roles.filter((r) => r !== role);
+            else prefs.disabled_roles = [...prefs.disabled_roles, role];
+            this.commitProject(`${disabled ? "Enable" : "Disable"} role: ${role}`);
+          },
+        };
+      }),
+      "sep",
+      {
+        label: "Move Dialogue / Audio Lanes to Top",
+        kbd: "Reorder",
+        run: () => {
+          prefs.role_order = ["dialogue", "bgm", "music", "game", "sfx", "main_video", "pip", "fx"];
+          this.commitProject("Reorder role lanes: Audio first");
+        },
+      },
+      {
+        label: "Reset Role Lane Order (Default)",
+        kbd: "Reset",
+        run: () => {
+          prefs.role_order = [];
+          prefs.disabled_roles = [];
+          prefs.show_audio_lanes = true;
+          this.commitProject("Reset role lanes");
+        },
+      },
+    ];
+    this.buildCtxMenu(x, y, items);
   }
 
   // -------------------------------------------------------------------------
@@ -1617,6 +1736,7 @@ class ClippaStudio {
         "sep",
         { label: "Blade Speed at Playhead", kbd: "", run: () => this.bladeSpeedAtPlayhead(item) },
         { label: "Insert Hold Frame (1.5s)", kbd: "", run: () => this.insertHoldFrameAtPlayhead(item) },
+        { label: "Trim Event to Include All Frames", kbd: "", run: () => this.trimClipToAllFrames(item) },
         { label: item.reversed ? "Un-Reverse Clip" : "Reverse Clip", kbd: "", run: () => { item.reversed = !item.reversed; this.commitProject("Toggle reverse"); } },
         ...(track.kind === "video" ? [{ label: "Expand Audio (J/L Cut)", kbd: "", run: () => this.expandClipAudio(item) }] : []),
         { label: "Auditions / Takes…", kbd: "T", run: () => openAuditionsDialog(this, item.id) },
@@ -1889,6 +2009,7 @@ class ClippaStudio {
       if (!act) return;
       menuTools.hidden = true;
       if (act === "transcript") openTranscriptSearchDialog(this, { sourceTrimmer: this.sourceTrimmer });
+      else if (act === "visual") openVisualSearchDialog(this, { sourceTrimmer: this.sourceTrimmer });
       else if (act === "silence") openSilenceDetectDialog(this);
       else if (act === "scenes") openSceneDetectDialog(this);
       else if (act === "beats") openBeatDetectDialog(this);
@@ -2111,6 +2232,17 @@ class ClippaStudio {
     document.getElementById("btn-tl-env-pan").addEventListener("click", () => { this.showPanEnv = !this.showPanEnv; this.updateTransportUI(); this.timeline.render(); });
     document.getElementById("btn-tl-env-vel").addEventListener("click", () => { this.showVelocityEnv = !this.showVelocityEnv; this.updateTransportUI(); this.timeline.render(); });
     document.getElementById("btn-tl-skim").addEventListener("click", () => { this.skimEnabled = !this.skimEnabled; this.updateTransportUI(); });
+    document.getElementById("btn-tl-lock-env")?.addEventListener("click", () => {
+      this.lockEnvelopes = !this.lockEnvelopes;
+      if (this.project.prefs) this.project.prefs.lock_envelopes = this.lockEnvelopes;
+      this.updateTransportUI();
+      this.setStatus(`Lock Envelopes to Events: ${this.lockEnvelopes ? "On" : "Off"}`);
+    });
+    document.getElementById("btn-tl-roles")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      this.showRolesManagerMenu(r.left, r.bottom + 4);
+    });
     document.getElementById("btn-tl-ignore-grp").addEventListener("click", () => {
       this.ignoreGrouping = !this.ignoreGrouping;
       if (this.project.prefs) this.project.prefs.ignore_grouping = this.ignoreGrouping;
@@ -2519,7 +2651,7 @@ class ClippaStudio {
 
       // Editing & Trimming
       "edit.split": () => this.splitAtCursor(),
-      "edit.smart_split": () => this.splitAtCursor(),
+      "edit.smart_split": () => this.smartSplit(),
       "edit.top_trim": () => this.topOrTailTrim("start"),
       "edit.tail_trim": () => this.topOrTailTrim("end"),
       "edit.trim_to_range": () => this.trimEventsToRange(),
@@ -2613,6 +2745,7 @@ class ClippaStudio {
       "vod.toggle_source_monitor": () => this.toggleSourceMonitor(),
       "vod.toggle_multicam": () => this.toggleMulticam(),
       "vod.transcript_search": () => openTranscriptSearchDialog(this, { sourceTrimmer: this.sourceTrimmer }),
+      "vod.visual_search": () => openVisualSearchDialog(this, { sourceTrimmer: this.sourceTrimmer }),
       "vod.timeline_index": () => {
         document.getElementById("dock-left").classList.remove("collapsed");
         this.leftTab = "index";

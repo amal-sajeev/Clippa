@@ -92,7 +92,7 @@ export function ensureProjectVodFields(project) {
       auto_ripple: false,
       ripple_scope: "affected_tracks",
       quantize_frames: true,
-      cut_to_overlap_ms: 400,
+      cut_to_overlap_ms: 500,
       cut_to_overlap_align: "center",
       spacebar_play_stop: false,
       keymap_profile: "vegas_familiar",
@@ -101,6 +101,8 @@ export function ensureProjectVodFields(project) {
       lock_envelopes: true,
       focus_role: "",
       disabled_roles: [],
+      role_order: [],
+      show_audio_lanes: true,
       beat_snap: false,
     };
   }
@@ -108,6 +110,7 @@ export function ensureProjectVodFields(project) {
     if (!Array.isArray(a.source_ranges)) a.source_ranges = [];
     if (!Array.isArray(a.transcript)) a.transcript = [];
     if (!Array.isArray(a.beats_ms)) a.beats_ms = [];
+    if (!Array.isArray(a.visual_tags)) a.visual_tags = [];
   }
   return project;
 }
@@ -4912,4 +4915,259 @@ export function renderWorkspaceSwitcher(container, layoutManager) {
   }
   container.appendChild(sel);
   return sel;
+}
+
+// =============================================================================
+// 11. Local Visual Search & Sampled Thumbnail Tagging (Section 9E #2)
+// =============================================================================
+
+function classifyVisualFrame(imgData, prevLuma) {
+  const d = imgData.data;
+  const n = d.length / 4;
+  let sumR = 0, sumG = 0, sumB = 0, sumL = 0, sumS = 0, skinPx = 0, edgeSum = 0;
+  let motionAcc = 0;
+  const lumaBuf = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const r = d[i * 4] / 255;
+    const g = d[i * 4 + 1] / 255;
+    const b = d[i * 4 + 2] / 255;
+    sumR += r; sumG += g; sumB += b;
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    lumaBuf[i] = l;
+    sumL += l;
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    sumS += mx > 0.01 ? (mx - mn) / mx : 0;
+    if (r > 0.38 && g > 0.2 && b > 0.14 && r > g && r > b && r - g > 0.05) skinPx++;
+    if (i > 0) edgeSum += Math.abs(l - lumaBuf[i - 1]);
+    if (prevLuma) motionAcc += Math.abs(l - prevLuma[i]);
+  }
+
+  const avgR = sumR / n, avgG = sumG / n, avgB = sumB / n;
+  const luma = sumL / n;
+  const sat = sumS / n;
+  const motion = prevLuma ? motionAcc / n : 0;
+  const edge = edgeSum / n;
+
+  const hex = `#${[avgR, avgG, avgB].map((v) => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, "0")).join("")}`;
+  let domColor = "neutral";
+  if (sat > 0.16) {
+    if (avgR >= avgG && avgR >= avgB) domColor = avgG > avgB + 0.1 ? "warm" : "red";
+    else if (avgG >= avgR && avgG >= avgB) domColor = "green";
+    else domColor = "blue";
+  }
+
+  const tags = [domColor];
+  if (luma < 0.22) tags.push("dark", "night");
+  else if (luma > 0.72) tags.push("bright", "flash");
+  else tags.push("midtone");
+  if (sat > 0.42) tags.push("vivid", "colorful");
+  else if (sat < 0.1) tags.push("monochrome");
+  if (motion > 0.085) tags.push("action", "motion", "cut");
+  else if (prevLuma && motion < 0.015) tags.push("static", "still");
+  if (skinPx / n > 0.18) tags.push("character", "avatar", "face");
+  if (edge > 0.08) tags.push("ui", "text", "detailed");
+
+  return { tags, luma: Number(luma.toFixed(3)), sat: Number(sat.toFixed(3)), dominant_hex: hex, dominant_color: domColor, motion: Number(motion.toFixed(3)), lumaBuf };
+}
+
+export function openVisualSearchDialog(app, opts = {}) {
+  ensureVodStyles();
+  const project = ensureProjectVodFields(app?.project || {});
+  const videoAssets = (project.assets || []).filter((a) => a.kind === "video");
+  const thumbCache = new Map();
+
+  const overlay = el("div", { class: "modal-overlay vod-modal" });
+  const card = el("div", { class: "modal-card", style: "width:min(860px,94vw);max-height:86vh;display:flex;flex-direction:column;gap:10px" });
+
+  let selectedAssetId = opts.assetId || videoAssets[0]?.id || "";
+  let query = "";
+  let indexing = false;
+
+  const statusLbl = el("div", { class: "vod-meta", text: "Index sampled thumbnails locally (zero cloud calls) or search colors, brightness, motion & custom tags." });
+  const assetSel = el("select", { class: "select-input", style: "height:30px;min-width:180px", "aria-label": "Source video asset" }, [
+    ...(videoAssets.length
+      ? videoAssets.map((a) => el("option", { value: a.id, text: a.name || a.id, selected: a.id === selectedAssetId }))
+      : [el("option", { value: "", text: "No video assets loaded" })]),
+  ]);
+  const stepSel = el("select", { class: "select-input", style: "height:30px;width:110px", "aria-label": "Sample interval" }, [
+    el("option", { value: "1000", text: "Every 1s" }),
+    el("option", { value: "2000", text: "Every 2s", selected: true }),
+    el("option", { value: "5000", text: "Every 5s" }),
+    el("option", { value: "10000", text: "Every 10s" }),
+  ]);
+  const searchInp = el("input", {
+    class: "text-input",
+    type: "search",
+    style: "flex:1;height:30px",
+    placeholder: "Search visual tags: bright, dark, action, avatar, red, blue, ui, or custom note…",
+    "aria-label": "Search visual index",
+  });
+  const grid = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px;overflow-y:auto;padding:4px;min-height:220px;max-height:54vh" });
+
+  const renderGrid = () => {
+    grid.innerHTML = "";
+    const asset = videoAssets.find((a) => a.id === selectedAssetId);
+    if (!asset) {
+      grid.appendChild(el("div", { class: "vod-empty", text: "Import a video asset first to run local Visual Search." }));
+      return;
+    }
+    const items = Array.isArray(asset.visual_tags) ? asset.visual_tags : [];
+    if (!items.length) {
+      grid.appendChild(el("div", { class: "vod-empty", text: "Not indexed yet. Click 'Index Frames' to scan thumbnails locally." }));
+      return;
+    }
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? items.filter((it) => `${(it.tags || []).join(" ")} ${it.dominant_color || ""} ${it.notes || ""}`.toLowerCase().includes(q))
+      : items;
+    if (!filtered.length) {
+      grid.appendChild(el("div", { class: "vod-empty", text: `No visual frames matched "${query}".` }));
+      return;
+    }
+
+    for (const it of filtered.slice(0, 120)) {
+      const key = `${asset.id}_${it.time_ms}`;
+      const thumbUrl = thumbCache.get(key);
+      const thumbBox = thumbUrl
+        ? el("img", { src: thumbUrl, alt: fmtTime(it.time_ms), style: "width:100%;height:90px;object-fit:cover;border-radius:4px;display:block;background:#000" })
+        : el("div", { style: `width:100%;height:90px;border-radius:4px;background:${it.dominant_hex || "#1e1f24"};display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:12px;color:#fff;text-shadow:0 1px 2px #000`, text: fmtTime(it.time_ms) });
+
+      const tagBtn = el("button", {
+        type: "button",
+        class: "btn compact",
+        text: "+ Tag",
+        style: "height:22px;padding:0 6px;font-size:12px",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          const note = window.prompt(`Add visual tag / note for ${fmtTime(it.time_ms)}:`, it.notes || "");
+          if (note == null) return;
+          it.notes = note.trim();
+          commitOrSync(app, "Update visual search tag");
+          renderGrid();
+        },
+      });
+      const ioBtn = el("button", {
+        type: "button",
+        class: "btn compact",
+        text: "I/O",
+        style: "height:22px;padding:0 6px;font-size:12px",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          if (opts.sourceTrimmer) {
+            opts.sourceTrimmer.loadAsset(asset.id, { seekMs: it.time_ms, inMs: Math.max(0, it.time_ms - 1500), outMs: it.time_ms + 3500 });
+          } else {
+            app.rangeInMs = Math.max(0, it.time_ms - 1500);
+            app.rangeOutMs = it.time_ms + 3500;
+            app.timeline?.render?.();
+          }
+          notifyStatus(app, `Visual match range set around ${fmtTime(it.time_ms)}`, "ok");
+        },
+      });
+
+      const tile = el("div", {
+        style: "display:flex;flex-direction:column;gap:5px;padding:7px;border-radius:6px;border:1px solid var(--border);background:var(--bg-elevated);cursor:pointer",
+        onClick: () => {
+          if (opts.sourceTrimmer && app?.sourceMonitorOpen) {
+            opts.sourceTrimmer.loadAsset(asset.id, { seekMs: it.time_ms });
+          } else {
+            seekTimeline(app, it.time_ms);
+          }
+        },
+      }, [
+        thumbBox,
+        el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:4px" }, [
+          el("span", { style: "font-family:var(--font-mono);font-size:12px;color:var(--text)", text: fmtTime(it.time_ms) }),
+          el("div", { style: "display:flex;gap:4px" }, [tagBtn, ioBtn]),
+        ]),
+        el("div", { style: "font-size:12px;color:var(--text-sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis", text: [...(it.tags || []).slice(0, 4), it.notes].filter(Boolean).join(" · ") }),
+      ]);
+      grid.appendChild(tile);
+    }
+  };
+
+  const runLocalIndex = async () => {
+    const asset = videoAssets.find((a) => a.id === selectedAssetId);
+    if (!asset || indexing) return;
+    indexing = true;
+    statusLbl.textContent = `Indexing ${asset.name || asset.id} locally…`;
+    try {
+      const stepMs = Math.max(500, parseInt(stepSel.value, 10) || 2000);
+      const vid = document.createElement("video");
+      vid.muted = true;
+      vid.preload = "auto";
+      vid.crossOrigin = "anonymous";
+      vid.src = getMediaUrl(asset, Boolean(app?.useProxies));
+      await new Promise((res, rej) => {
+        vid.onloadedmetadata = res;
+        vid.onerror = () => rej(new Error("Could not load video for indexing"));
+        setTimeout(() => rej(new Error("Timed out loading video")), 8000);
+      });
+      const durMs = Math.min(Math.round((vid.duration || (asset.duration_ms || 10000) / 1000) * 1000), 600000);
+      const maxSamples = 90;
+      const effStep = Math.max(stepMs, Math.ceil(durMs / maxSamples));
+      const c = document.createElement("canvas");
+      c.width = 160;
+      c.height = 90;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      const results = [];
+      let prevLuma = null;
+
+      for (let t = 0; t <= durMs; t += effStep) {
+        vid.currentTime = t / 1000;
+        await new Promise((res) => {
+          const onSeek = () => { vid.removeEventListener("seeked", onSeek); res(); };
+          vid.addEventListener("seeked", onSeek, { once: true });
+          setTimeout(res, 220);
+        });
+        ctx.drawImage(vid, 0, 0, c.width, c.height);
+        const feat = classifyVisualFrame(ctx.getImageData(0, 0, c.width, c.height), prevLuma);
+        prevLuma = feat.lumaBuf;
+        thumbCache.set(`${asset.id}_${t}`, c.toDataURL("image/jpeg", 0.65));
+        results.push({
+          time_ms: t,
+          tags: feat.tags,
+          luma: feat.luma,
+          sat: feat.sat,
+          dominant_hex: feat.dominant_hex,
+          dominant_color: feat.dominant_color,
+          motion: feat.motion,
+          notes: "",
+        });
+        statusLbl.textContent = `Indexed ${results.length} frame(s) (${fmtTime(t)} / ${fmtTime(durMs)})…`;
+      }
+      asset.visual_tags = results;
+      await commitOrSync(app, "Index visual search frames");
+      statusLbl.textContent = `Indexed ${results.length} visual frames on ${asset.name || asset.id}.`;
+      renderGrid();
+    } catch (err) {
+      statusLbl.textContent = `Visual indexing failed: ${err.message || err}`;
+    } finally {
+      indexing = false;
+    }
+  };
+
+  assetSel.addEventListener("change", () => { selectedAssetId = assetSel.value; renderGrid(); });
+  searchInp.addEventListener("input", () => { query = searchInp.value; renderGrid(); });
+
+  card.append(
+    el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:8px" }, [
+      el("h3", { style: "margin:0;font-size:15px", text: "Local Visual Search & Frame Index" }),
+      el("button", { type: "button", class: "btn compact", text: "Close", onClick: () => overlay.remove() }),
+    ]),
+    el("div", { style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center" }, [
+      assetSel,
+      stepSel,
+      el("button", { type: "button", class: "btn primary compact", text: "Index Frames", onClick: runLocalIndex }),
+      searchInp,
+    ]),
+    statusLbl,
+    grid
+  );
+  overlay.appendChild(card);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
+  document.body.appendChild(overlay);
+  renderGrid();
+  return overlay;
 }

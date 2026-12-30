@@ -156,7 +156,7 @@ export class PreviewStage {
       });
       return b;
     };
-    controls.append(title, mkBtn("both", "Wave + RGB"), mkBtn("parade", "RGB Parade"), mkBtn("waveform", "Luma Wave"));
+    controls.append(title, mkBtn("both", "All Scopes"), mkBtn("parade", "RGB Parade"), mkBtn("waveform", "Luma Wave"), mkBtn("vectorscope", "Vectorscope"));
 
     const cv = document.createElement("canvas");
     cv.width = 480;
@@ -553,9 +553,12 @@ export class PreviewStage {
       rctx.drawImage(this.scratchLayer, 0, 0);
     }
 
-    if (layer.fxChain?.length) {
-      applyFxChainToCanvas(lctx, cw, ch, layer.fxChain, nowMs, {
-        shutterAngle: layer.clip?.motion_blur_shutter || 0,
+    if (layer.fxChain?.length || (layer.motionBlurShutter > 1 && Math.hypot(layer.motionVelX || 0, layer.motionVelY || 0) > 1.2)) {
+      applyFxChainToCanvas(lctx, cw, ch, layer.fxChain || [], nowMs, {
+        localMs: layer.localMs,
+        shutterAngle: layer.motionBlurShutter || layer.clip?.motion_blur_shutter || 0,
+        motionVelX: layer.motionVelX || 0,
+        motionVelY: layer.motionVelY || 0,
       });
     }
     if (layer.colorWheels?.enabled || layer.colorCurves?.enabled || (layer.lutPath && this.getParsedLut(layer.lutPath))) {

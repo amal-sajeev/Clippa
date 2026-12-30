@@ -267,15 +267,34 @@ function ensureFxScratch(which, w, h) {
  * Pass `phase: "pre" | "post" | "all"` to honor each node's `pre_crop` toggle cleanly!
  */
 export function applyFxChainToCanvas(ctx, w, h, fxChain = [], timeMs = 0, opts = {}) {
-  if (!Array.isArray(fxChain) || fxChain.length === 0) return;
   const phase = opts.phase || "all";
   const localMs = opts.localMs ?? timeMs;
-  const activeNodes = fxChain.filter((n) => {
-    if (!n || n.enabled === false) return false;
-    if (phase === "pre" && !n.pre_crop) return false;
-    if (phase === "post" && n.pre_crop) return false;
-    return true;
-  });
+  const activeNodes = Array.isArray(fxChain)
+    ? fxChain.filter((n) => {
+        if (!n || n.enabled === false) return false;
+        if (phase === "pre" && !n.pre_crop) return false;
+        if (phase === "post" && n.pre_crop) return false;
+        return true;
+      })
+    : [];
+
+  // Transform Motion Blur (Sections 4F & 9K — 1:1 with compositor.blood)
+  const shutter = Number(opts.shutterAngle || 0);
+  if (shutter > 1 && phase !== "pre") {
+    const vx = Number(opts.motionVelX || 0);
+    const vy = Number(opts.motionVelY || 0);
+    const speed = Math.hypot(vx, vy);
+    if (speed > 1.2) {
+      activeNodes.push({
+        id: "_auto_motion_blur",
+        kind: "motion_blur",
+        enabled: true,
+        amount: 1,
+        radius: clamp(speed * (shutter / 360), 1, 48),
+        angle_deg: (Math.atan2(vy, vx) * 180) / Math.PI,
+      });
+    }
+  }
   if (activeNodes.length === 0) return;
 
   const scA = ensureFxScratch("A", w, h);
@@ -749,6 +768,24 @@ export function renderFxChainUi(container, fxChain = [], userPresets = [], callb
         }),
         el("button", {
           type: "button",
+          text: Array.isArray(node.keyframes) && node.keyframes.length > 0 ? `◆ ${node.keyframes.length}` : "◆",
+          style: `height:24px;padding:0 6px;border-radius:4px;border:1px solid ${Array.isArray(node.keyframes) && node.keyframes.length > 0 ? "var(--brand)" : "var(--border)"};background:var(--bg-control);color:${Array.isArray(node.keyframes) && node.keyframes.length > 0 ? "var(--brand)" : "var(--text-sec)"};font-size:12px;cursor:pointer;`,
+          "data-tip": "Animate FX Amount::Insert a keyframe for this effect's intensity at the current playhead time",
+          onClick: () => {
+            if (!Array.isArray(node.keyframes)) node.keyframes = [];
+            const tMs = Math.max(0, Math.round(callbacks.getLocalTimeMs ? callbacks.getLocalTimeMs() : 0));
+            const curVal = Number(node.amount ?? meta.defaults?.amount ?? 0.5);
+            const existing = node.keyframes.find((k) => Math.abs(k.time_ms - tMs) < 40);
+            if (existing) existing.value = curVal;
+            else node.keyframes.push({ time_ms: tMs, value: curVal, curve: "smooth" });
+            node.keyframes.sort((a, b) => a.time_ms - b.time_ms);
+            rebuild();
+            emitLive();
+            emitCommit();
+          },
+        }),
+        el("button", {
+          type: "button",
           text: node.pre_crop ? "Pre-Crop" : "Post-Crop",
           style: `height:24px;padding:0 7px;border-radius:4px;border:1px solid ${node.pre_crop ? "var(--brand)" : "var(--border)"};background:var(--bg-control);color:var(--text-sec);font-size:12px;cursor:pointer;`,
           "data-tip": "Pre/Post Crop Order::Toggle whether this effect runs before or after Pan/Crop",
@@ -802,6 +839,29 @@ export function renderFxChainUi(container, fxChain = [], userPresets = [], callb
       ]);
 
       row.appendChild(header);
+
+      if (Array.isArray(node.keyframes) && node.keyframes.length > 0) {
+        const kfRow = el("div", {
+          style: "display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:6px;padding:4px 6px;border-radius:4px;background:var(--bg-well);",
+        }, [
+          el("span", { text: "KF:", style: "font-size:12px;color:var(--text-dim);font-family:var(--font-mono);" }),
+          ...node.keyframes.map((kf, kIdx) =>
+            el("button", {
+              type: "button",
+              text: `${(kf.time_ms / 1000).toFixed(2)}s:${Number(kf.value).toFixed(2)} ×`,
+              style: "height:22px;padding:0 6px;border-radius:3px;border:1px solid var(--border);background:var(--bg-control);color:var(--text);font-family:var(--font-mono);font-size:12px;cursor:pointer;",
+              "data-tip": "FX Keyframe::Click to remove this FX intensity keyframe",
+              onClick: () => {
+                node.keyframes.splice(kIdx, 1);
+                rebuild();
+                emitLive();
+                emitCommit();
+              },
+            })
+          ),
+        ]);
+        row.appendChild(kfRow);
+      }
 
       const controlsWrap = el("div", { style: "display:flex;flex-direction:column;gap:6px;" });
       for (const spec of meta.controls || []) {
@@ -1286,7 +1346,47 @@ export function buildCurveLut256(rawPoints) {
   return lut;
 }
 
-/** Interactive Luma/RGB Color Curves canvas editor. */
+function normalizeFlatCurvePoints(pts) {
+  if (!Array.isArray(pts) || pts.length < 2) {
+    return [{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }];
+  }
+  return pts
+    .map((p) => ({ x: clamp(Number(p.x) || 0, 0, 1), y: clamp(Number(p.y ?? 0.5), 0, 1) }))
+    .sort((a, b) => a.x - b.x);
+}
+
+function rgbToHsv(r, g, b) {
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  const d = mx - mn;
+  const v = mx;
+  const s = mx > 1e-5 ? d / mx : 0;
+  let h = 0;
+  if (d > 1e-5) {
+    if (mx === r) h = (((g - b) / d) + 6) % 6 / 6;
+    else if (mx === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+  return [h, s, v];
+}
+
+function hsvToRgb(h, s, v) {
+  const hh = ((h % 1) + 1) % 1;
+  const c = v * s;
+  const hp = hh * 6;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  const m = v - c;
+  let r = 0, g = 0, b = 0;
+  if (hp < 1) { r = c; g = x; }
+  else if (hp < 2) { r = x; g = c; }
+  else if (hp < 3) { g = c; b = x; }
+  else if (hp < 4) { g = x; b = c; }
+  else if (hp < 5) { r = x; b = c; }
+  else { r = c; b = x; }
+  return [clamp(r + m, 0, 1), clamp(g + m, 0, 1), clamp(b + m, 0, 1)];
+}
+
+/** Interactive Luma/RGB + Hue/Saturation Color Curves canvas editor. */
 export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
   container.innerHTML = "";
   const cfg = {
@@ -1295,16 +1395,22 @@ export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
     red: normalizeCurvePoints(initialCurves?.red),
     green: normalizeCurvePoints(initialCurves?.green),
     blue: normalizeCurvePoints(initialCurves?.blue),
+    hue_vs_hue: normalizeFlatCurvePoints(initialCurves?.hue_vs_hue),
+    hue_vs_sat: normalizeFlatCurvePoints(initialCurves?.hue_vs_sat),
+    hue_vs_luma: normalizeFlatCurvePoints(initialCurves?.hue_vs_luma),
   };
 
   let activeCh = "luma";
   let dragIdx = -1;
   const pad = 12;
   const chMeta = {
-    luma: { label: "Luma", color: "#F5F5F7" },
-    red: { label: "R", color: "#EF4444" },
-    green: { label: "G", color: "#22C55E" },
-    blue: { label: "B", color: "#3B82F6" },
+    luma: { label: "Luma", color: "#F5F5F7", flat: false },
+    red: { label: "R", color: "#EF4444", flat: false },
+    green: { label: "G", color: "#22C55E", flat: false },
+    blue: { label: "B", color: "#3B82F6", flat: false },
+    hue_vs_hue: { label: "H×H", color: "#F59E0B", flat: true },
+    hue_vs_sat: { label: "H×S", color: "#EC4899", flat: true },
+    hue_vs_luma: { label: "H×L", color: "#38BDF8", flat: true },
   };
 
   const emitLive = () => {
@@ -1313,12 +1419,12 @@ export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
   };
   const emitCommit = () => callbacks.onCommit?.(structuredClone(cfg));
 
-  const tabsRow = el("div", { style: "display:flex;gap:4px;margin-bottom:8px;align-items:center;" });
+  const tabsRow = el("div", { style: "display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;align-items:center;" });
   const canvas = el("canvas", {
     width: 280,
     height: 184,
     style: "width:100%;height:184px;border-radius:6px;border:1px solid var(--border);background:var(--bg-well);cursor:crosshair;display:block;",
-    "data-tip": "Color Curves::Click/double-click to add control point · Drag to shape · Right-click point to remove",
+    "data-tip": "Color & Hue/Sat Curves::Click to add point · Drag to shape · Right-click point to remove",
   });
 
   function renderTabs() {
@@ -1329,7 +1435,7 @@ export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
         el("button", {
           type: "button",
           text: m.label,
-          style: `height:26px;padding:0 10px;border-radius:5px;border:1px solid ${act ? m.color : "var(--border)"};background:${act ? "var(--bg-selected)" : "var(--bg-control)"};color:var(--text);font-size:12px;font-weight:600;cursor:pointer;`,
+          style: `height:26px;padding:0 7px;border-radius:5px;border:1px solid ${act ? m.color : "var(--border)"};background:${act ? "var(--bg-selected)" : "var(--bg-control)"};color:var(--text);font-size:12px;font-weight:600;cursor:pointer;`,
           onClick: () => {
             activeCh = k;
             renderTabs();
@@ -1344,7 +1450,7 @@ export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
         text: "Reset",
         style: "margin-left:auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid var(--border);background:var(--bg-control);color:var(--text-sec);font-size:12px;cursor:pointer;",
         onClick: () => {
-          cfg[activeCh] = [{ x: 0, y: 0 }, { x: 1, y: 1 }];
+          cfg[activeCh] = chMeta[activeCh].flat ? [{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }] : [{ x: 0, y: 0 }, { x: 1, y: 1 }];
           draw();
           emitLive();
           emitCommit();
@@ -1362,6 +1468,20 @@ export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
     const ph = h - pad * 2;
     ctx.clearRect(0, 0, w, h);
 
+    // Rainbow hue guide bar for Hue vs Hue/Sat/Luma tabs
+    if (chMeta[activeCh].flat) {
+      const rg = ctx.createLinearGradient(pad, 0, pad + pw, 0);
+      rg.addColorStop(0, "rgba(239,68,68,0.22)");
+      rg.addColorStop(0.17, "rgba(234,179,8,0.22)");
+      rg.addColorStop(0.33, "rgba(34,197,94,0.22)");
+      rg.addColorStop(0.5, "rgba(6,182,212,0.22)");
+      rg.addColorStop(0.67, "rgba(59,130,246,0.22)");
+      rg.addColorStop(0.83, "rgba(217,70,239,0.22)");
+      rg.addColorStop(1, "rgba(239,68,68,0.22)");
+      ctx.fillStyle = rg;
+      ctx.fillRect(pad, pad, pw, ph);
+    }
+
     // 4x4 grid
     ctx.strokeStyle = "rgba(160,165,178,0.18)";
     ctx.lineWidth = 1;
@@ -1373,12 +1493,19 @@ export function renderColorCurvesUi(container, initialCurves, callbacks = {}) {
     }
     ctx.save();
     ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = "rgba(160,165,178,0.3)";
-    ctx.beginPath(); ctx.moveTo(pad, pad + ph); ctx.lineTo(pad + pw, pad); ctx.stroke();
+    ctx.strokeStyle = "rgba(160,165,178,0.34)";
+    ctx.beginPath();
+    if (chMeta[activeCh].flat) {
+      ctx.moveTo(pad, pad + ph * 0.5); ctx.lineTo(pad + pw, pad + ph * 0.5);
+    } else {
+      ctx.moveTo(pad, pad + ph); ctx.lineTo(pad + pw, pad);
+    }
+    ctx.stroke();
     ctx.restore();
 
-    // Ghost inactive channels
+    // Ghost inactive channels of same family
     for (const [k, m] of Object.entries(chMeta)) {
+      if (m.flat !== chMeta[activeCh].flat) continue;
       const lut = buildCurveLut256(cfg[k]);
       ctx.save();
       ctx.strokeStyle = m.color;
@@ -1615,6 +1742,10 @@ export function applyColorGradingToCanvas(ctx, w, h, opts = {}) {
   const lutR = curves ? buildCurveLut256(curves.red) : null;
   const lutG = curves ? buildCurveLut256(curves.green) : null;
   const lutB = curves ? buildCurveLut256(curves.blue) : null;
+  const hasFlat = (arr) => Array.isArray(arr) && arr.length >= 2 && arr.some((p) => Math.abs((p.y ?? 0.5) - 0.5) > 0.004);
+  const lutHH = curves && hasFlat(curves.hue_vs_hue) ? buildCurveLut256(curves.hue_vs_hue) : null;
+  const lutHS = curves && hasFlat(curves.hue_vs_sat) ? buildCurveLut256(curves.hue_vs_sat) : null;
+  const lutHL = curves && hasFlat(curves.hue_vs_luma) ? buildCurveLut256(curves.hue_vs_luma) : null;
 
   const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
@@ -1666,6 +1797,17 @@ export function applyColorGradingToCanvas(ctx, w, h, opts = {}) {
       r = lutR[lutL[Math.round(clamp(r, 0, 1) * 255)]] / 255;
       g = lutG[lutL[Math.round(clamp(g, 0, 1) * 255)]] / 255;
       b = lutB[lutL[Math.round(clamp(b, 0, 1) * 255)]] / 255;
+      if (lutHH || lutHS || lutHL) {
+        let [h, s, v] = rgbToHsv(r, g, b);
+        if (s > 0.01) {
+          const hi = Math.min(255, Math.max(0, Math.round(h * 255)));
+          let nh = h, ns = s, nv = v;
+          if (lutHH) nh = h + (lutHH[hi] / 255 - 0.5) * 0.5;
+          if (lutHS) ns = clamp(s * ((lutHS[hi] / 255) * 2.0), 0, 1);
+          if (lutHL) nv = clamp(v + (lutHL[hi] / 255 - 0.5) * 0.6, 0, 1);
+          [r, g, b] = hsvToRgb(nh, ns, nv);
+        }
+      }
     }
 
     if (lut) {
@@ -1764,12 +1906,76 @@ export function renderVideoScopes(scopeCanvas, sourceCanvas, mode = "parade") {
     }
   };
 
+  const drawVectorscope = (x0, width) => {
+    const cx = x0 + width * 0.5;
+    const cy = padT + plotH * 0.5;
+    const rad = Math.max(12, Math.min(width, plotH) * 0.46);
+
+    // Circular graticule + crosshairs + skin-tone I-line
+    ctx.save();
+    ctx.strokeStyle = "rgba(160,165,178,0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, rad * 0.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad); ctx.stroke();
+
+    // Skin-tone I-line (~123° in Cb/Cr plane)
+    ctx.strokeStyle = "rgba(245, 180, 120, 0.48)";
+    const skinAng = -2.14;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(skinAng) * rad, cy + Math.sin(skinAng) * rad);
+    ctx.stroke();
+
+    // Broadcast color target markers (R, Mg, B, Cy, G, Yl)
+    const targets = [
+      ["R", -0.169, 0.5, "#EF4444"],
+      ["Mg", 0.331, 0.419, "#EC4899"],
+      ["B", 0.5, -0.081, "#3B82F6"],
+      ["Cy", 0.169, -0.5, "#06B6D4"],
+      ["G", -0.331, -0.419, "#22C55E"],
+      ["Yl", -0.5, 0.081, "#EAB308"],
+    ];
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const [lbl, cb, cr, col] of targets) {
+      const tx = cx + cb * 1.5 * rad;
+      const ty = cy - cr * 1.5 * rad;
+      ctx.strokeStyle = col;
+      ctx.strokeRect(tx - 4, ty - 4, 8, 8);
+      ctx.fillStyle = col;
+      ctx.fillText(lbl, tx, ty - 9);
+    }
+
+    // Plot Rec.709 Cb/Cr chroma cloud
+    for (let y = 0; y < sh; y += 2) {
+      for (let x = 0; x < sw; x += 2) {
+        const idx = (y * sw + x) * 4;
+        const r = srcData[idx] / 255;
+        const g = srcData[idx + 1] / 255;
+        const b = srcData[idx + 2] / 255;
+        const cb = -0.1146 * r - 0.3854 * g + 0.5 * b;
+        const cr = 0.5 * r - 0.4542 * g - 0.0458 * b;
+        const px = cx + cb * 1.85 * rad;
+        const py = cy - cr * 1.85 * rad;
+        ctx.fillStyle = `rgba(${srcData[idx]},${srcData[idx + 1]},${srcData[idx + 2]},0.45)`;
+        ctx.fillRect(px, py, 1.8, 1.8);
+      }
+    }
+    ctx.restore();
+  };
+
   if (mode === "waveform") {
     drawLumaWave(padL, plotW);
-  } else if (mode === "both") {
-    const half = plotW * 0.48;
-    drawLumaWave(padL, half);
-    drawParade(padL + plotW * 0.52, half);
+  } else if (mode === "vectorscope") {
+    drawVectorscope(padL, plotW);
+  } else if (mode === "both" || mode === "all") {
+    const third = plotW * 0.31;
+    drawLumaWave(padL, third);
+    drawParade(padL + plotW * 0.34, third);
+    drawVectorscope(padL + plotW * 0.68, third);
   } else {
     drawParade(padL, plotW);
   }

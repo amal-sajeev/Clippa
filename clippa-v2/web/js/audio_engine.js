@@ -637,7 +637,7 @@ class ClipAudioChannel {
     }
   }
 
-  applyChannelMode(mode, invertPhase) {
+  applyChannelMode(mode, invertPhase, components = null) {
     const sign = invertPhase ? -1 : 1;
     let ll = 1, lr = 0, rl = 0, rr = 1;
     switch (mode) {
@@ -659,11 +659,22 @@ class ClipAudioChannel {
         ll = 1; lr = 0; rl = 0; rr = 1;
         break;
     }
+    let lScale = 1;
+    let rScale = 1;
+    if (Array.isArray(components) && components.length > 0) {
+      for (const comp of components) {
+        if (!comp) continue;
+        const chName = String(comp.channel || "left").toLowerCase();
+        const mult = comp.enabled === false ? 0 : dbToLinear(clamp(Number(comp.gain_db) || 0, -60, 24));
+        if (chName === "right" || chName === "r") rScale *= mult;
+        else lScale *= mult;
+      }
+    }
     const now = this.ctx.currentTime;
-    this.mLL.gain.setTargetAtTime(ll * sign, now, 0.008);
-    this.mLR.gain.setTargetAtTime(lr * sign, now, 0.008);
-    this.mRL.gain.setTargetAtTime(rl * sign, now, 0.008);
-    this.mRR.gain.setTargetAtTime(rr * sign, now, 0.008);
+    this.mLL.gain.setTargetAtTime(ll * sign * lScale, now, 0.008);
+    this.mLR.gain.setTargetAtTime(lr * sign * lScale, now, 0.008);
+    this.mRL.gain.setTargetAtTime(rl * sign * rScale, now, 0.008);
+    this.mRR.gain.setTargetAtTime(rr * sign * rScale, now, 0.008);
   }
 
   applyEqBands(bands) {
@@ -1334,10 +1345,23 @@ export class MultiTrackAudioEngine {
         }
       }
 
-      // Update DSP parameters smoothly
-      ch.applyChannelMode(inst.channelMode, inst.invertPhase);
-      ch.applyEqBands(inst.eqBands);
-      ch.applyAudioFx(inst.audioFx, this.irCache);
+      // Update DSP parameters smoothly (including per-component L/R channel config & component EQ/cleanup)
+      const comps = Array.isArray(inst.audioComponents) ? inst.audioComponents : [];
+      ch.applyChannelMode(inst.channelMode, inst.invertPhase, comps);
+      const mergedEq = Array.isArray(inst.eqBands) ? [...inst.eqBands] : [];
+      const mergedFx = Array.isArray(inst.audioFx) ? [...inst.audioFx] : [];
+      for (const comp of comps) {
+        if (!comp || comp.enabled === false) continue;
+        const chTag = String(comp.channel || "left").toLowerCase() === "right" ? "right" : "left";
+        if (comp.eq_enabled && Array.isArray(comp.eq_bands)) {
+          for (const b of comp.eq_bands) mergedEq.push({ ...b, channel: chTag });
+        }
+        if (Number(comp.voice_isolation) > 0.02) mergedFx.push({ kind: "voice_isolation", enabled: true, amount: Number(comp.voice_isolation) });
+        if (Number(comp.noise_removal) > 0.02) mergedFx.push({ kind: "noise_removal", enabled: true, amount: Number(comp.noise_removal) });
+        if (Number(comp.hum_removal) > 0.02) mergedFx.push({ kind: "hum_removal", enabled: true, amount: Number(comp.hum_removal), freq_hz: 60 });
+      }
+      ch.applyEqBands(mergedEq);
+      ch.applyAudioFx(mergedFx, this.irCache);
 
       // Apply event gain + volume envelope + equal-power crossfade/corner fade
       ch.gainNode.gain.setTargetAtTime(clamp(inst.linearGain, 0, 8), nowCtx, 0.01);

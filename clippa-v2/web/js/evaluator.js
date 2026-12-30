@@ -1145,6 +1145,9 @@ export function computeLayerDrawSpec(clip, outW, outH, nowMs, trackAncestry = []
   anchorX = axPx;
   anchorY = ayPx;
   effOpacity = clamp(effOpacity * combinedMotion.opacity, 0, 1);
+  if (Array.isArray(clip.opacity_points) && clip.opacity_points.length > 0) {
+    effOpacity = clamp(effOpacity * clamp(evalEnvelopePoints(clip.opacity_points, elapsed, 1), 0, 1), 0, 1);
+  }
 
   return {
     clipId: clip.id,
@@ -1200,6 +1203,9 @@ export function computeLayerDrawSpec(clip, outW, outH, nowMs, trackAncestry = []
     cornerPin: clip.corner_pin || null,
     kenBurns: clip.ken_burns || null,
     resampleMode: clip.resample_mode || "off",
+    motionBlurShutter: Number(clip.motion_blur_shutter) || 0,
+    motionVelX: 0,
+    motionVelY: 0,
     fadeTransitionIn,
     fadeTransitionOut,
     inOverlapId: null,
@@ -1447,6 +1453,22 @@ export function evaluateProjectFrame(project, nowMs, opts = {}) {
         }
         if (tState && tState.combinedOpacity < 0.9999) {
           spec.opacity = clamp(spec.opacity * tState.combinedOpacity, 0, 1);
+        }
+        // Transform Motion Blur velocity vector (1:1 with compositor.blood)
+        if (spec.motionBlurShutter > 1) {
+          const dtMs = Math.max(8, Math.round(1000 / Math.max(1, Number(project.canvas_fps) || 60)));
+          const prevSpec = computeLayerDrawSpec(
+            clip,
+            outW,
+            outH,
+            Math.max(clip.start_ms, safeNow - dtMs),
+            tState?.ancestry || [],
+            asset,
+            speechLevel,
+            Boolean(inOv)
+          );
+          spec.motionVelX = (spec.dstX - prevSpec.dstX) + (spec.cropL - prevSpec.cropL) * outW;
+          spec.motionVelY = (spec.dstY - prevSpec.dstY) + (spec.cropT - prevSpec.cropT) * outH;
         }
         if (useProxies && asset?.proxy_path && asset.proxy_status === "ready") {
           spec.useProxy = true;
@@ -1775,6 +1797,7 @@ function buildAudioInstance(clip, asset, tState, nowMs, overlapGain, isEmbeddedA
     pan: panVal,
     eqBands,
     audioFx,
+    audioComponents: Array.isArray(clip.audio_components) ? clip.audio_components : [],
     role: tr?.role || (isEmbeddedAudio ? "dialogue" : "sfx"),
     busId: inferBusId(tr),
     autoDuck: Boolean(tr?.auto_duck),

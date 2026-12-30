@@ -261,6 +261,7 @@
         <button id="btn-tl-env-pan" class="btn compact" data-tip="Pan Envelope|P|Show or hide stereo Left/Right Pan automation envelopes">Pan</button>
         <button id="btn-tl-env-vel" class="btn compact" data-tip="Velocity Envelope::Show or hide continuous clip speed/reverse/hold velocity curve">Vel</button>
         <button id="btn-tl-skim" class="btn compact" data-tip="Hover Skimming::Preview frames under your mouse cursor without moving the parked playhead">Skim</button>
+        <button id="btn-tl-lock-env" class="btn compact active" data-tip="Lock Envelopes to Events::When enabled, event envelopes move with clips; turn off to keep automation anchored to timeline time">Lock Env</button>
         <button id="btn-tl-ignore-grp" class="btn compact" data-tip="Ignore Event Grouping|Ctrl+Shift+U|Temporarily move or trim grouped/linked clips independently for J/L cuts">Unlink</button>
         <span class="bar-sep" aria-hidden="true"></span>
         <button id="btn-tl-marker" class="btn compact" data-tip="Add Marker|M|Drop a named marker at the current playhead timestamp">Marker</button>
@@ -277,6 +278,7 @@
           <option value="pip">Overlay</option>
           <option value="fx">FX</option>
         </select>
+        <button id="btn-tl-roles" class="btn compact" aria-haspopup="menu" data-tip="Role Lanes &amp; Audio Lanes::Enable/disable roles for preview &amp; export, reorder role lanes, or show/hide audio lanes">Roles</button>
         <span style="flex:1"></span>
         <span id="tl-zoom-lbl" class="panel-meta mono" style="margin-right:4px">Fit</span>
         <button id="btn-tl-30s" class="btn compact" data-tip="Zoom 30s::View a 30-second window around the playhead">30s</button>
@@ -343,6 +345,7 @@
 
   <div id="menu-tools" class="studio-menu" role="menu" hidden>
     <button class="menu-item" data-tool-action="transcript"><span>Transcript Search…</span><span class="kbd">VOD</span></button>
+    <button class="menu-item" data-tool-action="visual"><span>Local Visual Search…</span><span class="kbd">Frames</span></button>
     <button class="menu-item" data-tool-action="silence"><span>Silence Detection…</span><span class="kbd">Ripple</span></button>
     <button class="menu-item" data-tool-action="scenes"><span>Scene / Edit Detection…</span><span class="kbd">Cuts</span></button>
     <button class="menu-item" data-tool-action="beats"><span>Beat Detection &amp; Grid…</span><span class="kbd">BPM</span></button>

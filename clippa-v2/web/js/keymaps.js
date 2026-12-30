@@ -138,6 +138,7 @@ export const ACTION_CATALOG = [
   { id: "vod.toggle_source_monitor", category: "VOD & Multicam", label: "Toggle Source / Trimmer Monitor", description: "Open or focus the independent Source Monitor for VOD triage", context: "global" },
   { id: "vod.toggle_multicam", category: "VOD & Multicam", label: "Toggle Multicam Tiled View", description: "Switch live multi-POV angle grid on or off", context: "global" },
   { id: "vod.transcript_search", category: "VOD & Multicam", label: "Transcript Search", description: "Search Whisper transcripts and jump to spoken words", context: "global" },
+  { id: "vod.visual_search", category: "VOD & Multicam", label: "Local Visual Search", description: "Index sampled video thumbnails and search by color, brightness, motion, or custom tags", context: "global" },
   { id: "vod.timeline_index", category: "VOD & Multicam", label: "Focus Timeline Index", description: "Open the unified searchable Timeline Index tab", context: "global" },
   { id: "vod.silence_detect", category: "VOD & Multicam", label: "Silence Detection…", description: "Detect and preview quiet pauses before ripple cutting", context: "global" },
   { id: "vod.scene_detect", category: "VOD & Multicam", label: "Scene / Edit Detection…", description: "Detect scene cuts and turn them into subclips or regions", context: "global" },

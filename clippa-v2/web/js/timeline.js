@@ -103,6 +103,11 @@ export class TimelineView {
     this.rangeDrag = null;
     this.waveZoom = 1.0;
     this.showWaveforms = true;
+    this.expandedKfClipIds = new Set();
+    this.thumbCache = new Map();
+    this.thumbQueue = [];
+    this.thumbBusy = false;
+    this.thumbVideo = null;
 
     this.waveCache = { key: "", assetId: "", startMs: 0, endMs: 0, peaks: [] };
     this.waveTimer = null;
@@ -321,10 +326,29 @@ export class TimelineView {
     this.breadcrumbsEl.append(spacer, exitBtn);
   }
 
+  getOrderedVisibleTracks() {
+    const proj = this.activeProjectView();
+    const prefs = this.app.project?.prefs || {};
+    let tracks = [...(proj.tracks || [])];
+    if (prefs.show_audio_lanes === false) {
+      tracks = tracks.filter((t) => t.kind !== "audio");
+    }
+    if (Array.isArray(prefs.role_order) && prefs.role_order.length > 0) {
+      const rank = (r) => {
+        const idx = prefs.role_order.indexOf(String(r || "").toLowerCase());
+        return idx >= 0 ? idx : 999;
+      };
+      tracks.sort((a, b) => rank(a.role) - rank(b.role));
+    }
+    return tracks;
+  }
+
   isTrackRoleDimmed(tr) {
+    const prefs = this.app.project?.prefs || {};
+    const role = String(tr.role || "").toLowerCase();
+    if (Array.isArray(prefs.disabled_roles) && prefs.disabled_roles.includes(role)) return true;
     const focus = this.app.focusRole || "all";
     if (focus === "all") return false;
-    const role = String(tr.role || "").toLowerCase();
     if (focus === "bgm") return role !== "bgm" && role !== "music";
     return role !== focus;
   }
@@ -345,9 +369,9 @@ export class TimelineView {
   }
 
   renderHeaders() {
-    const proj = this.activeProjectView();
+    const tracks = this.getOrderedVisibleTracks();
     this.headerList.innerHTML = "";
-    for (const tr of proj.tracks) {
+    for (const tr of tracks) {
       const isChild = Boolean(tr.parent_track_id);
       const dimmed = this.isTrackRoleDimmed(tr);
       const tallAudio = tr.kind === "audio" && this.waveZoom > 1.05;
@@ -358,6 +382,9 @@ export class TimelineView {
         (isChild ? " child-track" : "") +
         (dimmed ? " role-dimmed" : "") +
         (tallAudio ? " tall-wave" : "");
+      if (Number(tr.height_px) >= 36) {
+        row.style.height = `${Math.min(140, Math.round(Number(tr.height_px)))}px`;
+      }
       row.addEventListener("click", () => {
         this.app.activeTrackId = tr.id;
         this.renderHeaders();
@@ -467,13 +494,46 @@ export class TimelineView {
         })
       );
 
-      row.append(dot, name, msv);
+      const resizer = document.createElement("div");
+      resizer.className = "tl-track-resize";
+      resizer.setAttribute("data-tip", "Resize Track Height::Drag vertically to adjust track lane height (double-click to reset)");
+      resizer.addEventListener("pointerdown", (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        resizer.setPointerCapture(ev.pointerId);
+        const startY = ev.clientY;
+        const origH = row.getBoundingClientRect().height || 44;
+        const onMove = (me) => {
+          const nextH = Math.round(clamp(origH + (me.clientY - startY), 36, 140));
+          tr.height_px = nextH;
+          row.style.height = `${nextH}px`;
+          const laneEl = this.lanesInner.querySelector(`.tl-lane[data-track-id="${CSS.escape(tr.id)}"]`);
+          if (laneEl) laneEl.style.height = `${nextH}px`;
+        };
+        const onUp = () => {
+          resizer.removeEventListener("pointermove", onMove);
+          resizer.removeEventListener("pointerup", onUp);
+          resizer.removeEventListener("pointercancel", onUp);
+          this.app.commitProject("Resize track height");
+        };
+        resizer.addEventListener("pointermove", onMove);
+        resizer.addEventListener("pointerup", onUp);
+        resizer.addEventListener("pointercancel", onUp);
+      });
+      resizer.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        tr.height_px = 0;
+        this.app.commitProject("Reset track height");
+      });
+
+      row.append(dot, name, msv, resizer);
       this.headerList.appendChild(row);
     }
   }
 
   renderLanes() {
     const proj = this.activeProjectView();
+    const tracks = this.getOrderedVisibleTracks();
     this.lanesInner.innerHTML = "";
     this.waveCanvas = null;
     const w = this.widthPx();
@@ -481,7 +541,7 @@ export class TimelineView {
     const overlaps = detectOverlaps(proj, { includeDisabled: false });
     const beats = this.collectBeatPoints();
 
-    proj.tracks.forEach((tr, ti) => {
+    tracks.forEach((tr, ti) => {
       const dimmed = this.isTrackRoleDimmed(tr);
       const tallAudio = tr.kind === "audio" && this.waveZoom > 1.05;
       const lane = document.createElement("div");
@@ -491,6 +551,9 @@ export class TimelineView {
         (dimmed ? " role-dimmed" : "") +
         (tallAudio ? " tall-wave" : "") +
         (this.app.draggingTransition ? " trans-dragging" : "");
+      if (Number(tr.height_px) >= 36) {
+        lane.style.height = `${Math.min(140, Math.round(Number(tr.height_px)))}px`;
+      }
       lane.dataset.trackId = tr.id;
       lane.dataset.trackKind = tr.kind;
 
@@ -790,9 +853,21 @@ export class TimelineView {
               this.app.inspector.renderRight();
             })
           );
+          hdr.appendChild(
+            mkMini("KF", this.expandedKfClipIds.has(item.id), "Inline Keyframes::Expand or collapse inline Opacity envelope & Motion keyframe diamonds on this clip", () => {
+              if (this.expandedKfClipIds.has(item.id)) this.expandedKfClipIds.delete(item.id);
+              else this.expandedKfClipIds.add(item.id);
+              this.render();
+            })
+          );
         }
       }
       el.appendChild(hdr);
+    }
+
+    // Video Event Filmstrip Thumbnails (Section 9B — throttled background sampler)
+    if (!isSub && (track.kind === "video" || track.kind === "overlay") && bw >= 96 && item.asset_id) {
+      this.attachFilmstrip(el, item, bw);
     }
 
     // Inline Retime Bar (when toggled on selected video/overlay clip or when clip has speed_segments)
@@ -800,7 +875,7 @@ export class TimelineView {
       this.attachRetimeBar(el, item);
     }
 
-    // Event Envelopes: Volume (V), Pan (P), Velocity
+    // Event Envelopes: Volume (V), Pan (P), Velocity, and Inline Keyframe Expansion (Opacity + Motion Diamonds)
     if (!isSub) {
       if (this.app.showVolumeEnv && (track.kind === "audio" || track.kind === "video")) {
         this.attachEnvelopeOverlay(el, item, "volume_points", "vol", -24, 12, 0, "dB");
@@ -810,6 +885,10 @@ export class TimelineView {
       }
       if (this.app.showVelocityEnv && (track.kind === "video" || track.kind === "overlay")) {
         this.attachEnvelopeOverlay(el, item, "velocity_points", "vel", -2, 4, 1, "×");
+      }
+      if (this.expandedKfClipIds.has(item.id)) {
+        this.attachEnvelopeOverlay(el, item, "opacity_points", "op", 0, 1, 1, "");
+        this.attachInlineMotionKeyframes(el, item, track);
       }
     }
 
@@ -1126,6 +1205,141 @@ export class TimelineView {
     });
   }
 
+  attachFilmstrip(el, clip, bw) {
+    const asset = (this.app.project?.assets || []).find((a) => a.id === clip.asset_id && a.kind === "video");
+    if (!asset) return;
+    const canvas = document.createElement("canvas");
+    canvas.className = "tl-filmstrip";
+    const tileW = 64;
+    const count = Math.min(8, Math.max(2, Math.floor(bw / tileW)));
+    canvas.width = count * tileW;
+    canvas.height = 36;
+    el.insertBefore(canvas, el.firstChild);
+
+    const ctx = canvas.getContext("2d");
+    const dur = Math.max(100, clip.end_ms - clip.start_ms);
+    const rate = Math.max(0.1, Math.abs(Number(clip.speed_rate) || 1));
+    const url = this.app.useProxies && asset.proxy_status === "ready" && asset.proxy_path
+      ? `/media/${encodeURIComponent(`${asset.id}_proxy`)}`
+      : `/media/${encodeURIComponent(asset.id)}`;
+
+    for (let i = 0; i < count; i++) {
+      const frac = count === 1 ? 0.5 : i / (count - 1);
+      const srcMs = Math.round(((clip.source_in_ms || 0) + frac * dur * rate) / 500) * 500;
+      const key = `${asset.id}_${srcMs}`;
+      const cached = this.thumbCache.get(key);
+      if (cached) {
+        ctx.drawImage(cached, i * tileW, 0, tileW, 36);
+      } else {
+        this.enqueueThumb(key, url, srcMs, canvas, i * tileW, tileW, 36);
+      }
+    }
+  }
+
+  enqueueThumb(key, url, timeMs, canvas, dx, dw, dh) {
+    if (this.thumbQueue.length > 48) return;
+    this.thumbQueue.push({ key, url, timeMs, canvas, dx, dw, dh });
+    if (!this.thumbBusy) this.processThumbQueue();
+  }
+
+  async processThumbQueue() {
+    if (this.thumbBusy) return;
+    this.thumbBusy = true;
+    try {
+      while (this.thumbQueue.length > 0) {
+        const job = this.thumbQueue.shift();
+        if (!job || !job.canvas.isConnected) continue;
+        let bmp = this.thumbCache.get(job.key);
+        if (!bmp) {
+          if (!this.thumbVideo) {
+            this.thumbVideo = document.createElement("video");
+            this.thumbVideo.muted = true;
+            this.thumbVideo.crossOrigin = "anonymous";
+            this.thumbVideo.preload = "auto";
+          }
+          const v = this.thumbVideo;
+          if (v.dataset.srcUrl !== job.url) {
+            v.dataset.srcUrl = job.url;
+            v.src = job.url;
+            await new Promise((res) => {
+              v.onloadeddata = res;
+              v.onerror = res;
+              setTimeout(res, 600);
+            });
+          }
+          if (!v.videoWidth) continue;
+          v.currentTime = Math.max(0, job.timeMs / 1000);
+          await new Promise((res) => {
+            v.addEventListener("seeked", res, { once: true });
+            setTimeout(res, 180);
+          });
+          const tc = document.createElement("canvas");
+          tc.width = job.dw;
+          tc.height = job.dh;
+          tc.getContext("2d").drawImage(v, 0, 0, job.dw, job.dh);
+          if (this.thumbCache.size >= 64) {
+            const firstKey = this.thumbCache.keys().next().value;
+            this.thumbCache.delete(firstKey);
+          }
+          this.thumbCache.set(job.key, tc);
+          bmp = tc;
+        }
+        if (bmp && job.canvas.isConnected) {
+          job.canvas.getContext("2d")?.drawImage(bmp, job.dx, 0, job.dw, job.dh);
+        }
+      }
+    } finally {
+      this.thumbBusy = false;
+    }
+  }
+
+  attachInlineMotionKeyframes(el, clip, track) {
+    const kfs = track?.motion?.keyframes || [];
+    if (!kfs.length) return;
+    const dur = Math.max(1, clip.end_ms - clip.start_ms);
+    const strip = document.createElement("div");
+    strip.className = "tl-inline-kf-strip";
+    kfs.forEach((kf) => {
+      if (kf.time_ms < clip.start_ms || kf.time_ms > clip.end_ms) return;
+      const pct = clamp(((kf.time_ms - clip.start_ms) / dur) * 100, 1, 99);
+      const dm = document.createElement("button");
+      dm.type = "button";
+      dm.className = "tl-inline-kf-dot";
+      dm.style.left = `${pct.toFixed(2)}%`;
+      dm.setAttribute("data-tip", `Motion Keyframe (${fmtTime(kf.time_ms)})::Click to jump · Drag horizontally to retime`);
+      dm.addEventListener("pointerdown", (ev) => {
+        ev.stopPropagation();
+        dm.setPointerCapture(ev.pointerId);
+        const startX = ev.clientX;
+        const origT = kf.time_ms;
+        let moved = false;
+        const onMove = (me) => {
+          if (Math.abs(me.clientX - startX) < 3) return;
+          moved = true;
+          const dMs = ((me.clientX - startX) / this.widthPx()) * this.visSpanMs;
+          kf.time_ms = Math.round(clamp(origT + dMs, clip.start_ms, clip.end_ms));
+          dm.style.left = `${clamp(((kf.time_ms - clip.start_ms) / dur) * 100, 1, 99).toFixed(2)}%`;
+          this.showHud(me.clientX, me.clientY, `KF: ${fmtTime(kf.time_ms)}`);
+        };
+        const onUp = () => {
+          dm.removeEventListener("pointermove", onMove);
+          dm.removeEventListener("pointerup", onUp);
+          this.hideHud();
+          if (moved) {
+            kfs.sort((a, b) => a.time_ms - b.time_ms);
+            this.app.commitProject("Retime inline motion keyframe");
+          } else {
+            this.app.preview.seek(kf.time_ms);
+          }
+        };
+        dm.addEventListener("pointermove", onMove);
+        dm.addEventListener("pointerup", onUp);
+      });
+      strip.appendChild(dm);
+    });
+    el.appendChild(strip);
+  }
+
   attachRetimeBar(el, clip) {
     const dur = Math.max(1, clip.end_ms - clip.start_ms);
     const segs =
@@ -1194,7 +1408,7 @@ export class TimelineView {
     const span = maxVal - minVal;
     const valToY = (v) => clamp(1 - (v - minVal) / span, 0.04, 0.96) * 100;
     const yToVal = (frac) => clamp(minVal + (1 - frac) * span, minVal, maxVal);
-    const strokeCol = kindCls === "vol" ? "#60A5FA" : kindCls === "pan" ? "#FBBF24" : "#34D399";
+    const strokeCol = kindCls === "vol" ? "#60A5FA" : kindCls === "pan" ? "#FBBF24" : kindCls === "op" ? "#A78BFA" : "#34D399";
 
     const poly = [];
     const samples = 24;
@@ -1223,7 +1437,9 @@ export class TimelineView {
             ? ["pan_points", -1, 1, 0]
             : this.app.showVelocityEnv
               ? ["velocity_points", -2, 4, 1]
-              : null;
+              : this.expandedKfClipIds.has(clip.id)
+                ? ["opacity_points", 0, 1, 1]
+                : null;
         if (!activeEnv) return;
         ev.stopPropagation();
         const [fName, lo, hi] = activeEnv;
@@ -1645,6 +1861,11 @@ export class TimelineView {
         const sens = ev.ctrlKey ? 0.003 : 0.01;
         const nextOp = Number(clamp(d.origOpacity - dyPx * sens, 0, 1).toFixed(2));
         item.opacity = nextOp;
+        // Adjust all selected visual clips together (Section 9B)
+        for (const cid of this.app.selectedClipIds) {
+          const other = this.activeProjectView().clips.find((c) => c.id === cid);
+          if (other && other.id !== item.id && other.kind !== "audio") other.opacity = nextOp;
+        }
         this.showHud(ev.clientX, ev.clientY, `Opacity: ${Math.round(nextOp * 100)}%`);
       }
 
@@ -1681,6 +1902,28 @@ export class TimelineView {
       if (d.moved) {
         if (d.mode === "move" && d.targetTrackId && d.targetTrackId !== item.track_id && d.moveSet.length === 1) {
           item.track_id = d.targetTrackId;
+        }
+        // Lock Envelopes to Events (Section 4C): when OFF, counter-shift clip-local envelopes so automation stays fixed in timeline time
+        if (d.mode === "move" && this.app.lockEnvelopes === false) {
+          const shiftPts = (pts, off) =>
+            Array.isArray(pts)
+              ? pts.map((p) => ({ ...p, time_ms: Math.round(p.time_ms + off) })).filter((p) => p.time_ms >= 0)
+              : pts;
+          for (const entry of d.moveSet) {
+            if (entry.isSub) continue;
+            const movedBy = entry.item.start_ms - entry.origStart;
+            if (!movedBy) continue;
+            const c = entry.item;
+            if (c.volume_points?.length) c.volume_points = shiftPts(c.volume_points, -movedBy);
+            if (c.pan_points?.length) c.pan_points = shiftPts(c.pan_points, -movedBy);
+            if (c.opacity_points?.length) c.opacity_points = shiftPts(c.opacity_points, -movedBy);
+            if (c.velocity_points?.length) c.velocity_points = shiftPts(c.velocity_points, -movedBy);
+            if (Array.isArray(c.fx_chain)) {
+              for (const fx of c.fx_chain) {
+                if (fx?.keyframes?.length) fx.keyframes = shiftPts(fx.keyframes, -movedBy);
+              }
+            }
+          }
         }
         // Track last edit delta for Post-Edit Ripple (F / Ctrl+F / Ctrl+Shift+F) and Auto-Ripple (Ctrl+L)
         const durDelta = (item.end_ms - item.start_ms) - (d.origEnd - d.origStart);

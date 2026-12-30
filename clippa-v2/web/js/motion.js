@@ -253,6 +253,7 @@ export class TrackMotionPanel {
     this.snapGrid = true;
     this.selectedKfIdx = 0;
     this.clipboardKf = null;
+    this.clipboardMotion = null;
     this.canvasDrag = null;
     this.activeCanvas = null;
   }
@@ -495,7 +496,7 @@ export class TrackMotionPanel {
       ])
     );
 
-    // Quick Nekomikuri Kinetic Recipes
+    // Quick Nekomikuri Kinetic Recipes + Saved User Recipes
     const recipeGrid = el("div", { class: "recipe-grid" });
     for (const r of MOTION_RECIPES) {
       recipeGrid.appendChild(
@@ -515,11 +516,102 @@ export class TrackMotionPanel {
         })
       );
     }
+    const savedRecipes = (this.app.project.fx_presets || []).filter((p) => p.kind === "motion" && p.motion);
+    for (const sp of savedRecipes) {
+      recipeGrid.appendChild(
+        el("button", {
+          class: "btn compact active",
+          text: sp.name || "Saved Motion",
+          "data-tip": `Saved Recipe: ${sp.name}::Click to apply saved motion curve (right-click to remove)`,
+          onClick: () => {
+            Object.assign(cfg, structuredClone(sp.motion), { enabled: true });
+            this.selectedKfIdx = 0;
+            this.app.commitProject(`Apply motion recipe: ${sp.name}`);
+          },
+          onContextmenu: (e) => {
+            e.preventDefault();
+            this.app.project.fx_presets = (this.app.project.fx_presets || []).filter((x) => x.id !== sp.id);
+            this.app.commitProject(`Delete motion recipe: ${sp.name}`);
+          },
+        })
+      );
+    }
+
+    const curveClipboardRow = el("div", { class: "action-strip" }, [
+      el("button", {
+        class: "btn compact",
+        text: "Copy Curve",
+        disabled: !cfg.keyframes?.length,
+        "data-tip": "Copy Entire Motion Curve::Copy all keyframes, easing curves, shadow, and glow to paste onto another caption or track",
+        onClick: () => {
+          this.clipboardMotion = structuredClone(cfg);
+          this.app.setStatus(`Copied motion curve (${cfg.keyframes.length} keyframes)`);
+          this.app.inspector.renderRight();
+          this.app.refreshMotionViews();
+        },
+      }),
+      el("button", {
+        class: "btn compact",
+        text: "Paste Curve",
+        disabled: !this.clipboardMotion,
+        "data-tip": "Paste Entire Motion Curve::Apply the copied keyframe curve and easing to the current target",
+        onClick: () => {
+          if (!this.clipboardMotion) return;
+          Object.assign(cfg, structuredClone(this.clipboardMotion), { enabled: true });
+          this.selectedKfIdx = 0;
+          this.app.commitProject("Paste motion curve");
+        },
+      }),
+      el("button", {
+        class: "btn compact",
+        text: "+ Save Recipe",
+        disabled: !cfg.keyframes?.length,
+        "data-tip": "Save Motion Recipe::Save the current keyframe curve as a reusable studio motion recipe",
+        onClick: () => {
+          if (!this.app.project.fx_presets) this.app.project.fx_presets = [];
+          const n = savedRecipes.length + 1;
+          const name = window.prompt("Name for saved motion recipe:", `Motion Recipe ${n}`);
+          if (!name || !name.trim()) return;
+          this.app.project.fx_presets.push({
+            id: `fxp_${Date.now()}`,
+            name: name.trim(),
+            kind: "motion",
+            motion: structuredClone(cfg),
+          });
+          this.app.commitProject(`Save motion recipe: ${name.trim()}`);
+        },
+      }),
+    ]);
+
     const recDetails = el("details", { class: "insp-group", open: true }, [
-      el("summary", {}, [el("span", { class: "group-title-wrap" }, [el("span", { html: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18l6-6-6-6"/></svg>' }), el("span", { text: "Kinetic Presets" })])]),
-      el("div", { class: "insp-group-body" }, [recipeGrid]),
+      el("summary", {}, [el("span", { class: "group-title-wrap" }, [el("span", { html: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18l6-6-6-6"/></svg>' }), el("span", { text: "Kinetic Presets & Curves" })])]),
+      el("div", { class: "insp-group-body" }, [recipeGrid, curveClipboardRow]),
     ]);
     parent.appendChild(recDetails);
+
+    // Motion Blur Shutter Angle (on selected video/overlay clip or track)
+    const activeClip = this.app.getActiveVideoClip();
+    if (activeClip || target.scope === "track") {
+      const blurTarget = activeClip || target.obj;
+      parent.appendChild(
+        this.app.inspector.makeParamRow({
+          label: "Motion Blur Shutter",
+          tooltip: "Shutter angle for directional motion blur on animated/retimed footage (0° = off, 180° = natural cinema blur)",
+          value: blurTarget.motion_blur_shutter ?? 0,
+          defaultValue: 0,
+          min: 0,
+          max: 360,
+          step: 5,
+          unit: "°",
+          decimals: 0,
+          onLive: (v) => {
+            blurTarget.motion_blur_shutter = v;
+            this.app.preview.renderOverlay();
+          },
+          onCommit: () => this.app.commitProject("Adjust motion blur shutter"),
+        })
+      );
+    }
 
     // Transform Parameter Rows
     const setProp = (prop, val, commit = false) => {

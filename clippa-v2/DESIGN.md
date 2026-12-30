@@ -1,12 +1,12 @@
 # ClippaClippa v2 Design System
 
-Mode: **Operate** (desktop non-linear video & kinetic caption studio).
+Mode: **Operate** (Windows-first desktop non-linear video, audio & kinetic caption studio).
 Stack: **HTML/CSS/JS inside native Edge WebView2** over the Blood + C++20 Direct2D/FFmpeg backend.
 Aesthetic direction: **Pure neutral achromatic AMOLED studio dark** (zero green/teal cast around color-sensitive video footage) paired with **Light · Paper & Mint**.
 
 ## Themes
 
-All surface/text, clip-role, and button pairs exceed WCAG 2.1 AA (`>= 4.5:1`), verified with zero contrast failures and zero AMOLED green-cast neutral tokens. Windows DWM titlebar synchronizes via `/api/window/theme`.
+All surface/text, clip-role, envelope, overlap, and button pairs exceed WCAG 2.1 AA (`>= 4.5:1`), verified with zero contrast failures and zero AMOLED green-cast neutral tokens. Windows DWM titlebar synchronizes via `/api/window/theme`.
 
 | Token | `Light · Paper` | `AMOLED · Neutral` | Role |
 |---|---|---|---|
@@ -14,7 +14,7 @@ All surface/text, clip-role, and button pairs exceed WCAG 2.1 AA (`>= 4.5:1`), v
 | `--bg-panel` | `#FFFFFF` | `#0B0B0D` | Docks, preview panel, Track Motion, timeline |
 | `--bg-elevated` | `#F5F8F6` | `#141417` | Toolbars, tab strips, inline editor, menus |
 | `--bg-control` | `#ECF1EE` | `#1C1C21` | Secondary buttons & switches |
-| `--bg-well` | `#E4EAE7` | `#060608` | Timeline lanes, waveform & Track Motion canvas |
+| `--bg-well` | `#E4EAE7` | `#060608` | Timeline lanes, waveform, EQ & Track Motion canvas |
 | `--bg-selected` | `#DFF1E9` | `#182334` | Selected caption, track, or active row |
 | `--border` | `#CFD9D4` | `#27272F` | Quiet `1px` structural hairline |
 | `--border-focus` | `#176350` | `#5BA4FF` | Selected event, focus ring, snap guide |
@@ -23,17 +23,20 @@ All surface/text, clip-role, and button pairs exceed WCAG 2.1 AA (`>= 4.5:1`), v
 | `--text` | `#111614` | `#F5F5F7` | Primary labels & active copy |
 | `--text-sec` | `#2B3834` | `#D0D2DA` | Secondary controls & labels |
 | `--text-dim` | `#495853` | `#A1A5B2` | Timecodes, metadata & ruler labels |
+| `--clip-audio-bg` | `#1B5E52` | `#1E3642` | Audio & expanded J/L cut clips |
+| `--env-vol` / `--env-pan` / `--env-vel` | `#1D4ED8` / `#B45309` / `#047857` | `#60A5FA` / `#FBBF24` / `#34D399` | Volume, Pan, Velocity & Transition Progress envelopes |
+| `--skimmer` | `#B45309` | `#FBBF24` | Hover skimming cursor (distinct from red playhead) |
 
 ## Typography
 
-- UI controls & labels: **`Segoe UI`, system-ui** (`12px` minimum floor everywhere; `13px–13.5px` body/controls).
+- UI controls & labels: **`Segoe UI`, system-ui** (`12px` strict minimum floor everywhere; `13px–13.5px` body/controls).
 - Brand & dialog headings: **`Inter Tight`** variable `.woff2` (`web/fonts/inter-tight-*.woff2`).
-- Timecodes, ruler & numeric parameter boxes: **`JetBrains Mono`** variable `.woff2` (`web/fonts/jetbrains-mono-*.woff2`) with `font-variant-numeric: tabular-nums`.
+- Timecodes, ruler, keycap hints & numeric parameter boxes: **`JetBrains Mono`** variable `.woff2` (`web/fonts/jetbrains-mono-*.woff2`) with `font-variant-numeric: tabular-nums`.
 
-## Key Studio Systems
+## Core Studio Systems
 
-- **Visual Color Swatch Presets:** 5-column grid of tactile `Aa` preview squares showing real fill, stacked multi-stroke outlines, shadow, and backdrop box — no cryptic text titles. Includes `+ Save Swatch`, `Apply Track`, and `Apply All`.
-- **Generalized NLE Controls & Tooltips:** Reusable Parameter Rows (filled slider + editable numeric input + unit + reset button + double-click reset), collapsible `<details>` accordions, 3×3 Screen Anchor grid, Target Context Banner, and viewport-clamped floating tooltips (`[data-tip]`) across the entire UI.
-- **Sony Vegas Track Motion Studio (`motion.js` + `compositor.blood`):** Both docked Inspector `Motion` tab and expandable wide Track Motion Studio Drawer with interactive 2D bounding-box canvas (8-handle scale, rotation knob, draggable anchor crosshair, XY/X/Y lock, aspect lock, snap grid), diamond keyframe timeline, 8 interpolation curves (`linear`, `fast`, `slow`, `smooth`, `sharp`, `hold`, `overshoot`, `bounce`), 2D Shadow & 2D Glow, and 8 one-click Nekomikuri kinetic recipes — mirrored 1:1 between live Canvas preview and Blood/Direct2D export.
-- **Role-Aware Timeline:** Quiet track headers (Track Motion icon lights up when animated; Eye on visual tracks; Mute on audio tracks; Solo in amber; Lock), ruler playhead cap, `Ctrl+Wheel` / ruler-wheel zoom (plain wheel scrolls tracks), cross-track drag, separated corner fade dots, and right-click context menu.
-- **Zero-Surprise State:** Transient notifications never mount below the timeline; Undo History (clickable checkpoints) and Activity Log live strictly inside the Inspector's `Log` tab.
+- **Phase 0 Unified Multi-Layer Stage & Multi-Track Audio (`preview.js`, `evaluator.js`, `audio_engine.js`):** Pooled multi-`<video>`/`<img>` Canvas2D compositor driven 1:1 from `evaluateProjectFrame` with live 17-transition blending, stackable FX chains, 4-way color wheels, monotone curves, `.cube` 3D LUTs, feathered shape/Bézier masks, 4-corner perspective pin, draggable Ken Burns Start/End boxes, Split-Screen Before/After divider, Dual-Frame Trim Monitor, live Luma/RGB Video Scopes, and real Web Audio multi-track playback + 60ms audio scrubbing.
+- **VEGAS-First Direct Timeline (`timeline.js`, `transitions.js`):** Multi-select & marquee box drag, `Ctrl+Drag` Time Stretch with live rate HUD, Top-Edge Gain/Opacity drag bar, curved Corner Fade handles, compact Event Header switches, same-track Auto-Crossfade (`Ctrl+Shift+X`) with `X`-curve graphic & clickable Transition Properties badge, drag-to-apply Transitions (`Alt+7`) onto overlaps, straight cuts (handle-checked Cut-to-Overlap / `NumPad /`), and fade corners (`Shift+Drag` silent apply), `Ctrl+Alt+Drag` transition slide, Transition Progress Envelope, Inline Retime Bar + Blade Speed + ramp handles, Volume (`V`) / Pan (`P`) / Velocity envelopes, `Ctrl+Shift+Drag` 4-keyframe Range Ducking, Auto-Ripple (`Ctrl+L`) & 3-scope Post-Edit Ripple (`F`/`Ctrl+F`/`Ctrl+Shift+F`), Grouping (`G`/`U`/`Ctrl+Shift+U`), Connected Clip stems, Expand Audio J/L cuts, Slip/Slide/Roll, Quantize to Frames (`Alt+F8`), Hover Skimming, Named Regions (`R`), Beat Grid, Role Focus, Parent-Child tracks, Compound Clip breadcrumbs, and Vertical Waveform Zoom (`Shift+Up/Down`).
+- **VOD Triage, Workspaces & Windows Keymaps (`vod_tools.js`, `keymaps.js`):** Toggleable Source/Trimmer Monitor, Multicam Tiled View, Searchable Timeline Index, Transcript Search, Silence/Scene/Beat Detection modals, Named Regions & Batch Export Queue + Saveable Render Presets, Selective Paste Event Attributes, Auditions, Replace Media, Proxy workflow, Crash Recovery & Version Snapshots (`Ctrl+Alt+S`), 5 Workspace Layouts (`Default`, `VOD Logging`, `Captioning`, `Audio Mix`, `Color/FX`), and `localStorage`-persisted Windows keymaps (`VEGAS Familiar` / `Clippa Default` / `Custom`).
+- **Visual Color Swatches & Track Motion (`inspector.js`, `motion.js`):** 5-column visual `Aa` swatch grid, reusable Parameter Rows, 8-band Parametric EQ graph + Voice Cleanup + Dynamics + Buses/Stems, wide Sony Vegas Track Motion drawer with Copy/Paste Curves, Saved Recipes, and Motion Blur Shutter Angle.
+- **Craft Floor & Zero-Surprise Chrome:** Zero nested cards, flat hairline list dividers, consistent inline SVG icons, rich viewport-clamped `[data-tip]` tooltips on every control, restrained dialog shadows, and `impeccable detect` passing with `0 anti-patterns, 0 advisories`.

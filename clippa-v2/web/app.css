@@ -93,10 +93,20 @@ html[data-theme="light"] {
   --clip-pip-fg: #F2F7FC;
   --clip-fx-bg: #6D3663;
   --clip-fx-fg: #FDF2FA;
+  --clip-audio-bg: #1B5E52;
+  --clip-audio-fg: #FFFFFF;
   --wave-fill: #1D715B;
   --wave-bg: #E6ECE9;
   --loop-bg: rgba(23, 99, 80, 0.14);
   --loop-edge: #176350;
+  --overlap-bg: rgba(23, 99, 80, 0.24);
+  --overlap-stroke: #176350;
+  --env-vol: #1D4ED8;
+  --env-pan: #B45309;
+  --env-vel: #047857;
+  --skimmer: #B45309;
+  --marquee-bg: rgba(23, 99, 80, 0.16);
+  --marquee-border: #176350;
   --ruler-text: #3E4C47;
   --ruler-tick: rgba(62, 76, 71, 0.34);
   --lane-alt: rgba(17, 24, 22, 0.03);
@@ -146,10 +156,20 @@ html[data-theme="amoled"] {
   --clip-pip-fg: #EBF3FF;
   --clip-fx-bg: #4A244F;
   --clip-fx-fg: #FAE8FF;
+  --clip-audio-bg: #1E3642;
+  --clip-audio-fg: #EBF7FF;
   --wave-fill: #6AA9FF;
   --wave-bg: #070709;
   --loop-bg: rgba(77, 155, 255, 0.14);
   --loop-edge: #5BA4FF;
+  --overlap-bg: rgba(77, 155, 255, 0.28);
+  --overlap-stroke: #7FB8FF;
+  --env-vol: #60A5FA;
+  --env-pan: #FBBF24;
+  --env-vel: #34D399;
+  --skimmer: #FBBF24;
+  --marquee-bg: rgba(91, 164, 255, 0.18);
+  --marquee-border: #5BA4FF;
   --ruler-text: #B4B8C4;
   --ruler-tick: rgba(180, 184, 196, 0.34);
   --lane-alt: rgba(255, 255, 255, 0.025);
@@ -197,6 +217,11 @@ input, textarea, select, button {
 input, textarea {
   user-select: text;
   caret-color: var(--border-focus);
+}
+
+::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
 }
 
 ::-webkit-scrollbar {
@@ -775,11 +800,10 @@ html[data-theme="light"] .btn.danger {
 
 .sub-item.selected {
   background: var(--bg-selected);
-  box-shadow: inset 3px 0 0 var(--border-focus);
 }
 
 .sub-item.overlap {
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--accent-soft);
 }
 
 .sub-item-top {
@@ -1760,8 +1784,8 @@ html[data-theme="light"] .log-title.err { color: var(--accent); }
 }
 
 .tl-ruler-corner {
-  height: 30px;
-  flex: 0 0 30px;
+  height: 36px;
+  flex: 0 0 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1793,9 +1817,12 @@ html[data-theme="light"] .log-title.err { color: var(--accent); }
 .tl-track-hdr:hover {
   background: var(--bg-elevated);
 }
-.tl-track-hdr.active {
-  background: var(--bg-selected);
-  box-shadow: inset 3px 0 0 var(--border-focus);
+.tl-track-hdr.active .tl-track-name {
+  color: var(--brand);
+  font-weight: 700;
+}
+.tl-track-hdr.active .tl-track-dot {
+  transform: scale(1.25);
 }
 
 .tl-track-dot {
@@ -1882,8 +1909,8 @@ html[data-theme="light"] .log-title.err { color: var(--accent); }
 }
 
 .tl-ruler-wrap {
-  height: 30px;
-  flex: 0 0 30px;
+  height: 36px;
+  flex: 0 0 36px;
   position: relative;
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
@@ -2296,6 +2323,640 @@ dialog.studio-dialog[open] {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   gap: 6px;
+}
+
+/* --------------------------------------------------------------------------
+   Phase 0 + A/B/C/D Studio Extensions (Monitors, Multicam, Scopes, Transitions,
+   Retime, Envelopes, Overlaps, Marquee, EQ, Color Wheels, Index, Dialogs)
+   -------------------------------------------------------------------------- */
+.topbar-select {
+  width: 112px;
+  height: 30px;
+  padding: 0 7px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.stage-zoom-select {
+  width: 82px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.tl-toolbar-select {
+  width: 96px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.stage-monitors {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: transparent;
+}
+
+.source-monitor-pane {
+  flex: 1 1 46%;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.program-monitor-pane {
+  flex: 1 1 54%;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.media-pool {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pool-video {
+  width: 320px;
+  height: 180px;
+}
+
+.stage-compare-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  background: var(--brand);
+  cursor: ew-resize;
+  z-index: 8;
+}
+
+.compare-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-focus);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.multicam-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px;
+  background: var(--bg-monitor);
+  z-index: 12;
+  overflow: auto;
+}
+
+.scopes-dock {
+  flex: 0 0 156px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-well);
+  padding: 6px 10px;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  overflow: hidden;
+}
+
+dialog.studio-dialog.wide {
+  width: min(820px, 94vw);
+}
+
+.ren-batch-mount {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+/* Compound Clip Breadcrumbs */
+.tl-breadcrumbs {
+  height: 30px;
+  flex: 0 0 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: var(--brand-soft);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Timeline Toolbar Scroll Support */
+.tl-toolbar {
+  padding: 6px 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.tl-toolbar::-webkit-scrollbar {
+  height: 4px;
+}
+
+/* Named Regions strip along top of Time Ruler */
+.tl-region-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 16px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.tl-region-bar {
+  position: absolute;
+  top: 0;
+  height: 16px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 15px;
+  font-weight: 600;
+  color: var(--brand-ink);
+  background: var(--brand);
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  border-top: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Hover Skimmer */
+.tl-skimmer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--skimmer);
+  pointer-events: none;
+  z-index: 9;
+}
+
+.tl-skimmer-cap {
+  position: absolute;
+  bottom: 0;
+  width: 8px;
+  height: 10px;
+  transform: translateX(-50%);
+  background: var(--skimmer);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  pointer-events: none;
+  z-index: 11;
+}
+
+/* Parent-Child Track Indent & Role Focus */
+.tl-track-hdr.child-track {
+  padding-left: 22px;
+}
+
+.tl-track-hdr.role-dimmed,
+.tl-lane.role-dimmed {
+  opacity: 0.36;
+}
+
+.tl-track-hdr.tall-wave,
+.tl-lane.tall-wave {
+  height: var(--audio-lane-h, 54px);
+  flex-basis: var(--audio-lane-h, 54px);
+}
+
+/* Enhanced Timeline Events */
+.tl-event.audio {
+  background: var(--clip-audio-bg);
+  color: var(--clip-audio-fg);
+}
+
+.tl-event.disabled {
+  opacity: 0.42;
+  filter: grayscale(0.75);
+}
+
+.tl-event.locked {
+  cursor: not-allowed;
+}
+
+.tl-event.compound {
+  box-shadow: inset 0 0 0 1.5px var(--solo);
+}
+
+.tl-event.grouped::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--solo);
+  pointer-events: none;
+}
+
+.tl-event-body-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tl-event-rate-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 0 4px;
+  margin-left: 6px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.48);
+  color: #FFFFFF;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* Compact Event Header Switches (shown on hover / selection) */
+.tl-event-hdr {
+  position: absolute;
+  top: 2px;
+  right: 14px;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  z-index: 6;
+}
+
+.tl-event:hover .tl-event-hdr {
+  display: flex;
+}
+
+.tl-evt-btn {
+  height: 18px;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 3px;
+  background: rgba(11, 11, 13, 0.78);
+  color: #F5F5F7;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tl-evt-btn:hover {
+  background: var(--brand);
+  color: var(--brand-ink);
+  border-color: var(--brand);
+}
+.tl-evt-btn.on {
+  background: var(--accent);
+  color: #FFFFFF;
+  border-color: var(--accent);
+}
+
+/* Top-Edge Gain / Opacity Direct Drag Line */
+.tl-top-handle {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+}
+.tl-top-handle::before {
+  content: "";
+  width: 100%;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.55);
+  border-radius: 2px;
+}
+.tl-top-handle:hover::before {
+  height: 3px;
+  background: #FFFFFF;
+}
+
+/* Fade corner transition drop target */
+.tl-fade-handle.drop-hover {
+  opacity: 1;
+  transform: scale(1.45);
+  background: var(--brand);
+  border-color: #FFFFFF;
+}
+
+.tl-fade-trans-dot {
+  position: absolute;
+  top: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--brand);
+  border: 1px solid #FFFFFF;
+  z-index: 4;
+  cursor: pointer;
+}
+.tl-fade-trans-dot.in { left: 12px; }
+.tl-fade-trans-dot.out { right: 12px; }
+
+/* VEGAS Same-Track Overlap Crossfade Zone */
+.tl-overlap-zone {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: var(--overlap-bg);
+  border: 1px solid var(--overlap-stroke);
+  border-radius: 3px;
+  z-index: 7;
+  cursor: ew-resize;
+  overflow: visible;
+}
+.tl-overlap-zone.selected {
+  box-shadow: 0 0 0 2px var(--border-focus);
+  z-index: 8;
+}
+.tl-overlap-zone.drop-hover {
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 2px var(--brand);
+}
+.tl-overlap-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.tl-overlap-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border-focus);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tl-overlap-badge:hover {
+  background: var(--brand);
+  color: var(--brand-ink);
+}
+
+/* Straight Cut Drop Zone for VEGAS Cut-to-Overlap Conversion */
+.tl-cut-dropzone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  transform: translateX(-50%);
+  z-index: 7;
+  pointer-events: none;
+}
+.tl-lane.trans-dragging .tl-cut-dropzone {
+  pointer-events: auto;
+}
+.tl-cut-dropzone.drop-hover {
+  background: var(--brand-soft);
+  border-left: 2px solid var(--brand);
+  border-right: 2px solid var(--brand);
+}
+
+/* Inline Retime Bar (Speed Segments + Ramp Handles + Blade Speed) */
+.tl-retime-bar {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  right: 0;
+  height: 20px;
+  display: flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px 4px 0 0;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  z-index: 9;
+}
+.tl-retime-seg {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  border-right: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: #FFFFFF;
+  background: #274C3E;
+  cursor: pointer;
+  overflow: hidden;
+}
+.tl-retime-seg.slow { background: #8A5200; }
+.tl-retime-seg.fast { background: #1B4D7A; }
+.tl-retime-seg.hold { background: #9B2226; }
+.tl-retime-seg.rev { background: #5B2C6F; }
+.tl-retime-ramp {
+  position: absolute;
+  right: -5px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  background: rgba(255, 255, 255, 0.28);
+  cursor: ew-resize;
+  z-index: 2;
+}
+
+/* Event Automation Envelopes (Volume, Pan, Velocity, Transition Progress) */
+.tl-env-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+.tl-env-pt {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-panel);
+  transform: translate(-50%, -50%);
+  cursor: move;
+  z-index: 7;
+}
+.tl-env-pt.vol { background: var(--env-vol); }
+.tl-env-pt.pan { background: var(--env-pan); }
+.tl-env-pt.vel { background: var(--env-vel); }
+.tl-env-pt.prog { background: var(--env-vel); }
+
+/* Connected Clip Stem */
+.tl-connect-stem {
+  position: absolute;
+  top: 100%;
+  left: 12px;
+  width: 2px;
+  height: 18px;
+  border-left: 2px dashed var(--border-focus);
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Marquee Selection & Ctrl+Shift+Drag Range Selection */
+.tl-marquee-box {
+  position: absolute;
+  background: var(--marquee-bg);
+  border: 1.5px solid var(--marquee-border);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.tl-range-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(251, 191, 36, 0.14);
+  border-left: 2px solid var(--warn);
+  border-right: 2px solid var(--warn);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.tl-drag-hud {
+  position: fixed;
+  z-index: 9500;
+  padding: 4px 9px;
+  border-radius: 4px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--border-focus);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  box-shadow: var(--shadow-lg);
+}
+
+/* Transitions Browser Tiles (Alt+7) */
+.trans-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.trans-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  cursor: grab;
+  transition: border-color 120ms var(--ease-out), background 120ms var(--ease-out);
+}
+.trans-tile:hover {
+  border-color: var(--border-focus);
+  background: var(--bg-control);
+}
+.trans-tile canvas {
+  width: 100%;
+  height: 64px;
+  display: block;
+  border-radius: 3px;
+  background: #000000;
+}
+.trans-tile-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Timeline Index & FX Chain Flat Rows */
+.index-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+.index-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+}
+.index-row:hover {
+  background: var(--bg-elevated);
+}
+.index-row.selected {
+  background: var(--bg-selected);
+}
+
+.fx-chain-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.fx-chain-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.color-wheels-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

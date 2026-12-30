@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClippaClippa v2 — Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%234D9BFF'/%3E%3Cpath d='M9 7.5l8 4.5-8 4.5z' fill='%2306111F'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./app.css?v=7" />
+  <link rel="stylesheet" href="./app.css?v=8" />
 </head>
 <body>
   <div class="app-shell">
@@ -24,19 +24,23 @@
 
       <div class="proj-title-wrap">
         <input id="proj-title" class="proj-title-input" value="Untitled Project" aria-label="Project title" data-tip="Project Title::Rename the current project document" />
-        <span id="dirty-dot" class="dirty-dot" hidden data-tip="Unsaved Changes::Press Ctrl+S to save your project"></span>
+        <span id="dirty-dot" class="dirty-dot" hidden data-tip="Unsaved Changes::Press Ctrl+S to save or Ctrl+Alt+S for a version snapshot"></span>
       </div>
 
       <div class="bar-group">
-        <button id="btn-file-menu" class="btn" aria-haspopup="menu" aria-expanded="false" data-tip="File Menu::Open media, load or save .clippa projects, and import/export subtitles">
+        <button id="btn-file-menu" class="btn" aria-haspopup="menu" aria-expanded="false" data-tip="File Menu::Open media, projects, version snapshots, recovery, subtitles, and export queue">
           File
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <button id="btn-tools-menu" class="btn" aria-haspopup="menu" aria-expanded="false" data-tip="VOD & Studio Tools::Silence/Scene/Beat detection, Transcript Search, Paste Attributes, Proxies, and Keymaps">
+          Tools
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
         </button>
         <button id="btn-open-media" class="btn" data-tip="Add Media::Import a video, audio track, or overlay image">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           Media
         </button>
-        <button id="btn-whisper" class="btn" data-tip="Whisper AI::Auto-transcribe speech from your active video into timed captions">Whisper AI</button>
+        <button id="btn-whisper" class="btn" data-tip="Whisper AI::Auto-transcribe speech from your active video into timed captions">Whisper</button>
       </div>
 
       <div id="status-line" class="status-pill" role="status" aria-live="polite" data-tip="Studio Status::Click an error message to inspect details in the Log tab">Ready</div>
@@ -49,20 +53,29 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
         </button>
         <span class="bar-sep" aria-hidden="true"></span>
-        <button id="btn-toggle-left" class="btn active" data-tip="Toggle Library::Show or hide the left Library dock (Captions, Media, Speakers)">Library</button>
+        <select id="workspace-select" class="select-input topbar-select" aria-label="Workspace layout" data-tip="Workspace Preset::Switch studio layout for Default, VOD Logging, Captioning, Audio Mix, or Color/FX">
+          <option value="default">Default</option>
+          <option value="vod_logging">VOD Logging</option>
+          <option value="captioning">Captioning</option>
+          <option value="audio_mix">Audio Mix</option>
+          <option value="color_fx">Color / FX</option>
+        </select>
+        <button id="btn-toggle-left" class="btn active" data-tip="Toggle Library::Show or hide the left Library dock (Captions, Media, Speakers, Transitions, Index)">Library</button>
         <button id="btn-toggle-right" class="btn active" data-tip="Toggle Inspector::Show or hide the right Inspector dock">Inspector</button>
-        <button id="btn-toggle-tm" class="btn" data-tip="Track Motion Studio::Open the wide Sony Vegas Track Motion & keyframe editor">Track Motion</button>
+        <button id="btn-toggle-tm" class="btn" data-tip="Track Motion Studio::Open the wide Sony Vegas Track Motion & keyframe editor">Motion</button>
         <button id="btn-theme" class="btn icon-only" aria-label="Switch theme" data-tip="Switch Theme::Toggle between neutral AMOLED dark mode and Paper light mode">
           <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
-        <button id="btn-cmd" class="btn" data-tip="Command Palette|Ctrl+K|Search and run any studio action by name">Commands</button>
-        <button id="btn-render" class="btn primary" data-tip="Render Video::Export final video with burned-in captions, Track Motion, and audio mastering">Render</button>
+        <button id="btn-cmd" class="btn icon-only" aria-label="Command palette" data-tip="Command Palette|Ctrl+K|Search and run any studio action by name">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        </button>
+        <button id="btn-render" class="btn primary" data-tip="Render & Export Queue::Export video, batch regions, render presets, or WAV audio stems">Render</button>
       </div>
     </header>
 
     <!-- Middle Workspace -->
     <main class="workspace">
-      <!-- Left Dock: Library (Captions, Media, Speakers) -->
+      <!-- Left Dock: Library (Captions, Media, Speakers, Transitions, Index) -->
       <aside id="dock-left" class="panel dock-left">
         <div class="panel-header">
           <span class="panel-title">Library</span>
@@ -70,11 +83,13 @@
         </div>
         <div class="tab-bar" role="tablist" aria-label="Library sections">
           <button id="tab-left-captions" class="tab-btn active" role="tab" aria-selected="true" aria-controls="left-body" data-left-tab="captions" data-tip="Captions::Browse, search, select, and edit subtitle events">Captions</button>
-          <button id="tab-left-media" class="tab-btn" role="tab" aria-selected="false" aria-controls="left-body" data-left-tab="media" data-tip="Media Bin::Manage imported videos, audio, and overlay images">Media</button>
+          <button id="tab-left-media" class="tab-btn" role="tab" aria-selected="false" aria-controls="left-body" data-left-tab="media" data-tip="Media Bin::Manage imported videos, audio, overlays, subclips, and proxies">Media</button>
           <button id="tab-left-speakers" class="tab-btn" role="tab" aria-selected="false" aria-controls="left-body" data-left-tab="speakers" data-tip="Speakers::Manage color-coded speaker style profiles (keys 1-9)">Speakers</button>
+          <button id="tab-left-transitions" class="tab-btn" role="tab" aria-selected="false" aria-controls="left-body" data-left-tab="transitions" data-tip="VEGAS Transitions|Alt+7|Drag transitions onto clip overlaps, straight cuts, or fade corners (hold Shift for silent apply)">Transitions</button>
+          <button id="tab-left-index" class="tab-btn" role="tab" aria-selected="false" aria-controls="left-body" data-left-tab="index" data-tip="Timeline Index::Search every clip, caption, marker, region, FX, and audio item in one list">Index</button>
         </div>
         <div id="left-body" class="panel-body" role="tabpanel" aria-labelledby="tab-left-captions"></div>
-        <div class="inline-editor">
+        <div id="inline-caption-editor" class="inline-editor">
           <label for="sub-text-editor">
             <span>Selected Caption</span>
             <span id="sub-editor-tc" class="mono ctrl-val">No selection</span>
@@ -93,13 +108,20 @@
 
       <div id="split-left" class="splitter-x" role="separator" aria-orientation="vertical" aria-label="Resize Library dock" tabindex="0"></div>
 
-      <!-- Center Video Preview Stage -->
+      <!-- Center Video Preview Stage (Supports Dual Source/Program, Multicam, Scopes, Before/After Split) -->
       <section class="panel viewer-panel">
         <div class="stage-toolbar">
-          <button id="btn-safe-guides" class="btn compact" data-tip="Safe Guides::Toggle 90% action-safe and 80% title-safe composition frames">Safe Guides</button>
-          <button id="btn-alpha-grid" class="btn compact" data-tip="Transparency Grid::Show a checkerboard behind transparent overlays and alpha previews">Alpha Grid</button>
-          <select id="viewer-zoom" class="select-input" style="width:94px;height:26px;padding:0 6px;font-size:12.5px" aria-label="Preview zoom" data-tip="Preview Zoom::Scale the preview stage canvas without changing export resolution">
+          <button id="btn-toggle-source" class="btn compact" data-tip="Source / Trimmer Monitor::Open an independent source preview with its own playhead, I/O, subclips, and Insert/Append">Source</button>
+          <button id="btn-toggle-multicam" class="btn compact" data-tip="Multicam Tiled Viewer::View synchronized multi-POV camera angles and hot-switch cuts during playback">Multicam</button>
+          <button id="btn-toggle-scopes" class="btn compact" data-tip="Video Scopes::Show live Luma Waveform and RGB Parade video scopes">Scopes</button>
+          <button id="btn-compare-fx" class="btn compact" data-tip="Before / After Split::Drag a live vertical divider across the preview stage to compare unprocessed vs. graded FX">Compare</button>
+          <span class="bar-sep" aria-hidden="true"></span>
+          <button id="btn-safe-guides" class="btn compact" data-tip="Safe Guides::Toggle 90% action-safe and 80% title-safe composition frames">Safe</button>
+          <button id="btn-alpha-grid" class="btn compact" data-tip="Transparency Grid::Show a checkerboard behind transparent overlays and alpha previews">Alpha</button>
+          <button id="btn-proxy-mode" class="btn compact" data-tip="Proxy Playback::Switch preview between low-res proxies and full-resolution original media">Proxy</button>
+          <select id="viewer-zoom" class="select-input stage-zoom-select" aria-label="Preview zoom" data-tip="Preview Zoom::Scale the preview stage canvas without changing export resolution">
             <option value="fit">Fit</option>
+            <option value="0.5">50%</option>
             <option value="0.75">75%</option>
             <option value="1">100%</option>
           </select>
@@ -108,21 +130,37 @@
           <span id="stage-res" class="panel-meta mono">1920×1080 · 60 fps</span>
         </div>
 
-        <div id="stage-wrap" class="stage-wrap">
-          <div id="stage-frame" class="stage-frame">
-            <video id="main-video" class="stage-video" playsinline preload="auto" crossorigin="anonymous"></video>
-            <canvas id="overlay-canvas" class="stage-overlay-canvas"></canvas>
-            <div id="stage-gizmo" class="stage-gizmo-layer"></div>
-            <div id="stage-empty" class="stage-empty">
-              <div class="stage-empty-inner">
-                <div class="stage-empty-title">Open Media or Start a Caption</div>
-                <div class="stage-empty-copy">Stream 1080p60 and 4K files with hardware decoding, or start composing animated titles right away.</div>
-                <div class="stage-empty-actions">
-                  <button id="btn-empty-open" class="btn primary" data-tip="Open Media::Choose a video file from disk">Open Media</button>
-                  <button id="btn-empty-sub" class="btn" data-tip="Add Caption::Insert a new caption at the playhead">+ Caption</button>
+        <div id="stage-monitors" class="stage-monitors">
+          <!-- Toggleable Source / Trimmer Monitor -->
+          <div id="source-monitor-pane" class="source-monitor-pane" hidden aria-label="Source Trimmer Monitor"></div>
+
+          <!-- Program Monitor -->
+          <div id="program-monitor-pane" class="program-monitor-pane">
+            <div id="stage-wrap" class="stage-wrap">
+              <div id="stage-frame" class="stage-frame">
+                <div id="media-pool" class="media-pool" aria-hidden="true">
+                  <video id="main-video" class="pool-video" playsinline preload="auto" crossorigin="anonymous"></video>
+                </div>
+                <canvas id="stage-canvas" class="stage-video"></canvas>
+                <canvas id="overlay-canvas" class="stage-overlay-canvas"></canvas>
+                <div id="stage-gizmo" class="stage-gizmo-layer"></div>
+                <div id="stage-compare-handle" class="stage-compare-handle" hidden data-tip="Split Compare Divider::Drag left/right to compare original source (left) vs. FX & color (right)">
+                  <span class="compare-pill">Before | After</span>
+                </div>
+                <div id="stage-empty" class="stage-empty">
+                  <div class="stage-empty-inner">
+                    <div class="stage-empty-title">Open Media or Start a Caption</div>
+                    <div class="stage-empty-copy">Stream 1080p60 and 4K files with multi-layer preview parity, VEGAS transitions, and animated captions.</div>
+                    <div class="stage-empty-actions">
+                      <button id="btn-empty-open" class="btn primary" data-tip="Open Media::Choose a video file from disk">Open Media</button>
+                      <button id="btn-empty-sub" class="btn" data-tip="Add Caption::Insert a new caption at the playhead">+ Caption</button>
+                    </div>
+                  </div>
                 </div>
               </div>
+              <div id="multicam-grid" class="multicam-grid" hidden aria-label="Multicam Angle Viewer"></div>
             </div>
+            <div id="scopes-dock" class="scopes-dock" hidden aria-label="Video Scopes"></div>
           </div>
         </div>
 
@@ -130,14 +168,14 @@
           <button id="btn-jump-start" class="btn icon-only" aria-label="Jump to start" data-tip="Jump to Start|Home|Move playhead to 00:00.000">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 20L9 12l10-8v16z"/><path d="M5 19V5"/></svg>
           </button>
-          <button id="btn-prev-frame" class="btn icon-only" aria-label="Previous frame" data-tip="Previous Frame|, or ←|Step backward one frame">
+          <button id="btn-prev-frame" class="btn icon-only" aria-label="Previous frame" data-tip="Previous Frame|Alt+← or ,|Step backward one frame">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
-          <button id="btn-play" class="btn primary" style="min-width:86px" data-tip="Play / Pause|Space|Start or pause playback">
+          <button id="btn-play" class="btn primary" style="min-width:84px" data-tip="Play / Pause|Space|Start or pause multi-track playback">
             <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5l13 7-13 7z"/></svg>
             <span id="play-label">Play</span>
           </button>
-          <button id="btn-next-frame" class="btn icon-only" aria-label="Next frame" data-tip="Next Frame|. or →|Step forward one frame">
+          <button id="btn-next-frame" class="btn icon-only" aria-label="Next frame" data-tip="Next Frame|Alt+→ or .|Step forward one frame">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
           </button>
           <button id="btn-jump-end" class="btn icon-only" aria-label="Jump to end" data-tip="Jump to End|End|Move playhead to the end of the project">
@@ -148,10 +186,12 @@
           <span class="timecode-total">/ <span id="tc-dur">01:00.000</span></span>
 
           <span id="loop-badge" class="badge" hidden data-tip="Loop Region Active::Playback repeats between your In and Out points">Loop</span>
+          <span id="trim-monitor-badge" class="badge" hidden data-tip="Dual-Frame Trim Monitor::Showing outgoing and incoming frames around the edit point">Trim View</span>
           <span style="flex:1"></span>
 
-          <button id="btn-speed" class="btn compact mono" data-tip="Playback Speed::Cycle preview playback speed (0.5× to 4.0×)">1.0×</button>
-          <div class="vu-wrap" data-tip="Stereo Master Meter::Real-time Left/Right audio level with peak hold (yellow = hot, red = clipping)">
+          <button id="btn-audio-scrub" class="btn compact" data-tip="Audio Scrubbing::Audition short 60ms audio grains while dragging the playhead or skimming">Scrub</button>
+          <button id="btn-speed" class="btn compact mono" data-tip="Playback Speed|L|Cycle preview playback speed (0.5× to 4.0×)">1.0×</button>
+          <div class="vu-wrap" data-tip="Stereo Master Meter::Real-time multi-track Left/Right audio level with peak hold (yellow = hot, red = clipping)">
             <div class="vu-labels" aria-hidden="true"><span>L</span><span>R</span></div>
             <div class="vu-meter" aria-label="Stereo audio level meter">
               <div id="vu-l" class="vu-row"></div>
@@ -161,8 +201,8 @@
           <button id="btn-mute" class="btn ghost icon-only" aria-label="Mute audio" data-tip="Mute / Unmute::Toggle live preview audio output">
             <svg id="mute-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
           </button>
-          <div style="width:90px">
-            <input id="vol-slider" type="range" min="0" max="1.5" step="0.05" value="1" aria-label="Master preview volume" data-tip="Preview Volume::Adjust live playback gain from 0% to 150%" />
+          <div style="width:86px">
+            <input id="vol-slider" type="range" min="0" max="1.5" step="0.05" value="1" aria-label="Master preview volume" data-tip="Preview Volume::Adjust live master playback gain from 0% to 150%" />
           </div>
           <span id="vol-pct" class="vol-readout">100%</span>
         </div>
@@ -178,11 +218,11 @@
         </div>
         <div class="tab-bar" role="tablist" aria-label="Inspector sections">
           <button id="tab-insp-text" class="tab-btn active" role="tab" aria-selected="true" aria-controls="insp-body" data-insp-tab="text" data-tip="Text Style::Font, visual color swatches, multi-stroke outlines, backdrop box, and transitions">Text</button>
-          <button id="tab-insp-motion" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="motion" data-tip="Track Motion::Sony Vegas keyframe animation, position, scale, rotation, skew, anchor, shadow, and glow">Motion</button>
-          <button id="tab-insp-crop" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="crop" data-tip="Pan / Crop::Framing, zoom, crop margins, corner radius, blend mode, and chroma key">Crop</button>
-          <button id="tab-insp-fx" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="fx" data-tip="Effects::Color grading, vignette, invert, and adjustment FX clips">FX</button>
-          <button id="tab-insp-audio" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="audio" data-tip="Audio Mixer::Per-track gain, auto-ducking, HPF, peak limiter, and -14 LUFS loudness">Audio</button>
-          <button id="tab-insp-log" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="log" data-tip="History & Log::Clickable Undo history and session activity log">Log <span id="log-count" class="mono">0</span></button>
+          <button id="tab-insp-motion" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="motion" data-tip="Track Motion::Keyframe animation, position, scale, rotation, skew, anchor, motion blur, and saved recipes">Motion</button>
+          <button id="tab-insp-crop" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="crop" data-tip="Pan / Crop & Masks::Framing, Ken Burns Start/End boxes, 4-Corner Pin, Shape/Bézier Masks, and chroma key">Crop</button>
+          <button id="tab-insp-fx" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="fx" data-tip="FX, Color & Transitions::Stackable FX chain, 4-Way Color Wheels, Curves, .cube LUT, and Transition Properties">FX</button>
+          <button id="tab-insp-audio" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="audio" data-tip="Audio Studio::8-Band Parametric EQ, Voice Cleanup, Compressor/Gate, Channels, Creative FX, and Buses/Stems">Audio</button>
+          <button id="tab-insp-log" class="tab-btn" role="tab" aria-selected="false" aria-controls="insp-body" data-insp-tab="log" data-tip="History & Recovery::Undo checkpoints, crash recovery snapshots, and session activity log">Log <span id="log-count" class="mono">0</span></button>
         </div>
         <div id="insp-target" class="target-banner">
           <span class="target-banner-label"><span class="target-banner-kind">Target:</span>Default Style</span>
@@ -199,24 +239,56 @@
 
     <!-- Bottom Sony Vegas Multi-Track Timeline -->
     <section id="timeline-panel" class="timeline-panel">
+      <!-- Compound Clip Breadcrumb Navigation (hidden at root timeline) -->
+      <div id="tl-breadcrumbs" class="tl-breadcrumbs" hidden></div>
+
       <div class="tl-toolbar">
-        <button id="btn-tl-split" class="btn compact" data-tip="Split Event|S|Cut the selected clip or caption at the playhead">Split</button>
-        <button id="btn-tl-snap" class="btn compact active" data-tip="Magnetic Snap|F8|Snap moving and trimmed edges to nearby markers, clips, and the playhead">Snap</button>
+        <button id="btn-tl-split" class="btn compact" data-tip="Split Event|S|Cut selected clips or captions at the playhead">Split</button>
+        <button id="btn-tl-snap" class="btn compact active" data-tip="Magnetic Snap|F8|Snap edges to playhead, markers, regions, beats, and clips">Snap</button>
+        <button id="btn-tl-quantize" class="btn compact active" data-tip="Quantize to Frames|Alt+F8|Align video cuts and moves to exact project frame boundaries">Frames</button>
+        <button id="btn-tl-xfade" class="btn compact active" data-tip="Auto-Crossfade|Ctrl+Shift+X|Automatically create video/audio crossfades when overlapping same-track clips">X-Fade</button>
+        <span class="bar-sep" aria-hidden="true"></span>
+        <button id="btn-tl-ripple" class="btn compact" data-tip="Auto-Ripple|Ctrl+L|Automatically shift downstream clips after trims, deletes, and inserts">Ripple</button>
+        <select id="tl-ripple-scope" class="select-input tl-toolbar-select" aria-label="Ripple scope" data-tip="Ripple Scope::Choose which tracks and markers/regions shift during Auto-Ripple or Post-Edit Ripple">
+          <option value="affected_tracks">Track</option>
+          <option value="affected_plus_markers">Track+Mk</option>
+          <option value="all_tracks_markers">All+Mk</option>
+        </select>
+        <button id="btn-tl-post-ripple" class="btn compact" data-tip="Post-Edit Ripple|F|Close gaps left by your last edit using the active ripple scope (Ctrl+F / Ctrl+Shift+F for wider scopes)">F-Ripple</button>
+        <span class="bar-sep" aria-hidden="true"></span>
+        <button id="btn-tl-retime" class="btn compact" data-tip="Retime Bar::Show or hide inline speed ramp & Blade Speed controls on selected clips">Retime</button>
+        <button id="btn-tl-env-vol" class="btn compact" data-tip="Volume Envelope|V|Show or hide clip Volume automation envelopes (Ctrl+Shift+Drag range for instant ducking)">Vol</button>
+        <button id="btn-tl-env-pan" class="btn compact" data-tip="Pan Envelope|P|Show or hide stereo Left/Right Pan automation envelopes">Pan</button>
+        <button id="btn-tl-env-vel" class="btn compact" data-tip="Velocity Envelope::Show or hide continuous clip speed/reverse/hold velocity curve">Vel</button>
+        <button id="btn-tl-skim" class="btn compact" data-tip="Hover Skimming::Preview frames under your mouse cursor without moving the parked playhead">Skim</button>
+        <button id="btn-tl-ignore-grp" class="btn compact" data-tip="Ignore Event Grouping|Ctrl+Shift+U|Temporarily move or trim grouped/linked clips independently for J/L cuts">Unlink</button>
+        <span class="bar-sep" aria-hidden="true"></span>
         <button id="btn-tl-marker" class="btn compact" data-tip="Add Marker|M|Drop a named marker at the current playhead timestamp">Marker</button>
+        <button id="btn-tl-region" class="btn compact" data-tip="Insert Named Region|R|Create a colored named region from the current range or loop selection">Region</button>
         <button id="btn-tl-in" class="btn compact" data-tip="Set Loop In|I|Mark the start of the preview/export loop region">In</button>
         <button id="btn-tl-out" class="btn compact" data-tip="Set Loop Out|O|Mark the end of the preview/export loop region">Out</button>
         <button id="btn-tl-loop" class="btn compact" data-tip="Toggle Loop|Q|Repeat playback inside the In/Out region">Loop</button>
+        <select id="tl-role-focus" class="select-input tl-toolbar-select" aria-label="Focus role lane" data-tip="Focus Role::Highlight or isolate a single content role across the timeline">
+          <option value="all">All Roles</option>
+          <option value="dialogue">Dialogue</option>
+          <option value="bgm">Music</option>
+          <option value="sfx">SFX</option>
+          <option value="main_video">Video</option>
+          <option value="pip">Overlay</option>
+          <option value="fx">FX</option>
+        </select>
         <span style="flex:1"></span>
         <span id="tl-zoom-lbl" class="panel-meta mono" style="margin-right:4px">Fit</span>
         <button id="btn-tl-30s" class="btn compact" data-tip="Zoom 30s::View a 30-second window around the playhead">30s</button>
         <button id="btn-tl-2m" class="btn compact" data-tip="Zoom 2m::View a 2-minute window around the playhead">2m</button>
-        <button id="btn-tl-out-zoom" class="btn compact icon-only" aria-label="Zoom out timeline" data-tip="Zoom Out::Show more time on the timeline (Ctrl+Wheel down)">
+        <button id="btn-tl-out-zoom" class="btn compact icon-only" aria-label="Zoom out timeline" data-tip="Zoom Out|Down|Show more time on the timeline (Ctrl+Wheel down)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35M8 11h6"/></svg>
         </button>
-        <button id="btn-tl-in-zoom" class="btn compact icon-only" aria-label="Zoom in timeline" data-tip="Zoom In::Zoom closer into the timeline (Ctrl+Wheel up)">
+        <button id="btn-tl-in-zoom" class="btn compact icon-only" aria-label="Zoom in timeline" data-tip="Zoom In|Up|Zoom closer into the timeline (Ctrl+Wheel up)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35M11 8v6M8 11h6"/></svg>
         </button>
         <button id="btn-tl-fit" class="btn compact" data-tip="Fit Timeline::Zoom out to show the full project duration">Fit</button>
+        <button id="btn-tl-wave-zoom" class="btn compact mono" data-tip="Waveform Height|Shift+Up / Shift+Down|Cycle vertical audio waveform zoom (1.0× to 4.0×)">W:1×</button>
       </div>
 
       <div class="tl-body">
@@ -229,16 +301,22 @@
         </div>
 
         <div id="tl-viewport" class="tl-viewport">
-          <div id="tl-ruler-wrap" class="tl-ruler-wrap" data-tip="Time Ruler::Click or drag to scrub; scroll wheel here to zoom">
+          <div id="tl-ruler-wrap" class="tl-ruler-wrap" data-tip="Time Ruler::Click or drag to scrub; scroll wheel here to zoom; click named regions to select">
             <canvas id="tl-ruler-canvas" class="tl-ruler-canvas"></canvas>
+            <div id="tl-region-strip" class="tl-region-strip"></div>
+            <div id="tl-skimmer-cap" class="tl-skimmer-cap" hidden></div>
             <div id="tl-playhead-cap" class="tl-playhead-cap"></div>
             <div id="tl-loop-ruler" class="tl-loop-band"></div>
           </div>
           <div id="tl-lanes-wrap" class="tl-lanes-wrap">
             <div id="tl-lanes-inner"></div>
+            <div id="tl-range-band" class="tl-range-band" hidden></div>
+            <div id="tl-marquee-box" class="tl-marquee-box" hidden></div>
             <div id="tl-loop-lanes" class="tl-loop-band"></div>
             <div id="tl-snap-guide" class="tl-snap-guide"></div>
+            <div id="tl-skimmer" class="tl-skimmer" hidden></div>
             <div id="tl-playhead" class="tl-playhead"></div>
+            <div id="tl-drag-hud" class="tl-drag-hud mono" hidden></div>
           </div>
           <div id="tl-scrollbar" class="tl-scrollbar" data-tip="Timeline Scrollbar::Drag thumb or click track to pan across long videos">
             <div id="tl-scroll-thumb" class="tl-scroll-thumb"></div>
@@ -253,17 +331,39 @@
     <button class="menu-item" data-file-action="open-media"><span>Open Media…</span><span class="kbd">Video/Audio</span></button>
     <button class="menu-item" data-file-action="load-project"><span>Open Project…</span><span class="kbd">.clippa</span></button>
     <button class="menu-item" data-file-action="save-project"><span>Save Project</span><span class="kbd">Ctrl+S</span></button>
+    <button class="menu-item" data-file-action="save-version"><span>Save Version Snapshot</span><span class="kbd">Ctrl+Alt+S</span></button>
+    <button class="menu-item" data-file-action="recovery"><span>Recovery Snapshots…</span><span class="kbd">Autosave</span></button>
     <div class="menu-sep"></div>
     <button class="menu-item" data-file-action="import-subs"><span>Import Subtitles…</span><span class="kbd">SRT/ASS</span></button>
     <button class="menu-item" data-file-action="export-subs"><span>Export Subtitles…</span><span class="kbd">ASS/SRT</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-file-action="export-queue"><span>Batch Export Queue…</span><span class="kbd">Regions</span></button>
+    <button class="menu-item" data-file-action="keymaps"><span>Keyboard Shortcuts…</span><span class="kbd">Keymap</span></button>
+  </div>
+
+  <div id="menu-tools" class="studio-menu" role="menu" hidden>
+    <button class="menu-item" data-tool-action="transcript"><span>Transcript Search…</span><span class="kbd">VOD</span></button>
+    <button class="menu-item" data-tool-action="silence"><span>Silence Detection…</span><span class="kbd">Ripple</span></button>
+    <button class="menu-item" data-tool-action="scenes"><span>Scene / Edit Detection…</span><span class="kbd">Cuts</span></button>
+    <button class="menu-item" data-tool-action="beats"><span>Beat Detection &amp; Grid…</span><span class="kbd">BPM</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-tool-action="paste-attrs"><span>Selective Paste Attributes…</span><span class="kbd">Batch</span></button>
+    <button class="menu-item" data-tool-action="auditions"><span>Auditions &amp; Takes…</span><span class="kbd">T</span></button>
+    <button class="menu-item" data-tool-action="replace-media"><span>Replace Media…</span><span class="kbd">Relink</span></button>
+    <button class="menu-item" data-tool-action="proxies"><span>Manage Proxy Media…</span><span class="kbd">720p</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-tool-action="compound-new"><span>New Compound Clip from Selection</span><span class="kbd">Nest</span></button>
+    <button class="menu-item" data-tool-action="keymaps"><span>Keymap Profiles &amp; Editor…</span><span class="kbd">VEGAS</span></button>
   </div>
 
   <div id="menu-add-track" class="studio-menu" role="menu" hidden>
     <button class="menu-item" data-track-kind="subtitle:dialogue"><span>Caption Track</span><span class="kbd">Text</span></button>
     <button class="menu-item" data-track-kind="subtitle:sign_tl"><span>On-Screen Label Track</span><span class="kbd">Callout</span></button>
+    <button class="menu-item" data-track-kind="video:main_video"><span>Video Track</span><span class="kbd">Video</span></button>
     <button class="menu-item" data-track-kind="overlay:pip"><span>Video / Image Overlay</span><span class="kbd">PiP</span></button>
-    <button class="menu-item" data-track-kind="fx:fx"><span>Color & FX Bus</span><span class="kbd">FX</span></button>
-    <button class="menu-item" data-track-kind="audio:sfx"><span>Audio / SFX Track</span><span class="kbd">Audio</span></button>
+    <button class="menu-item" data-track-kind="fx:fx"><span>Color &amp; FX Bus</span><span class="kbd">FX</span></button>
+    <button class="menu-item" data-track-kind="audio:bgm"><span>Music Audio Track</span><span class="kbd">BGM</span></button>
+    <button class="menu-item" data-track-kind="audio:sfx"><span>Audio / SFX Track</span><span class="kbd">SFX</span></button>
   </div>
 
   <div id="menu-event-ctx" class="studio-menu" role="menu" hidden></div>
@@ -273,13 +373,26 @@
     <div id="tip-desc" class="tip-desc" hidden></div>
   </div>
 
-  <!-- Render Export Dialog -->
-  <dialog id="dlg-render" class="studio-dialog">
+  <!-- Render & Batch Export Dialog -->
+  <dialog id="dlg-render" class="studio-dialog wide">
     <div class="dlg-header">
-      <span class="dlg-title">Render Video</span>
+      <span class="dlg-title">Render &amp; Batch Export</span>
       <button class="btn ghost icon-only" data-close-dialog="dlg-render" aria-label="Close render dialog" data-tip="Close|Esc|Close this dialog">×</button>
     </div>
     <div class="dlg-body">
+      <div class="ctrl-inline">
+        <div class="ctrl-row" style="flex:1">
+          <label class="ctrl-label" for="ren-preset">Render Preset</label>
+          <select id="ren-preset" class="select-input" data-tip="Render Preset::Apply a built-in or saved delivery preset">
+            <option value="yt_1080p60">YouTube 1080p60 (H.264 CRF 18)</option>
+            <option value="shorts_9x16">Shorts / Reels 9:16 (1080×1920)</option>
+            <option value="4k_master">4K Master (3840×2160 CRF 16)</option>
+            <option value="alpha_prores">Alpha Captions Only (ProRes 4444)</option>
+            <option value="audio_stems">Audio Stems Only (WAV per Role)</option>
+          </select>
+        </div>
+        <button id="btn-ren-save-preset" class="btn compact" style="margin-top:20px" data-tip="Save Preset::Store current export settings as a reusable preset">+ Save Preset</button>
+      </div>
       <div class="grid-2">
         <div class="ctrl-row">
           <label class="ctrl-label" for="ren-res">Resolution</label>
@@ -287,7 +400,7 @@
             <option value="1920x1080">1920 × 1080 (1080p)</option>
             <option value="1280x720">1280 × 720 (720p)</option>
             <option value="3840x2160">3840 × 2160 (4K)</option>
-            <option value="1080x1920">1080 × 1920 (Vertical)</option>
+            <option value="1080x1920">1080 × 1920 (Vertical 9:16)</option>
           </select>
         </div>
         <div class="ctrl-row">
@@ -323,6 +436,10 @@
         <span>Captions overlay only (transparent ProRes)</span>
         <input id="ren-alpha" class="switch-input" type="checkbox" role="switch" />
       </label>
+      <label class="toggle-row" data-tip="Role WAV Stems::Also write separate WAV stems per audio role (Dialogue, Music, Game, SFX)">
+        <span>Export role audio stems (WAV)</span>
+        <input id="ren-stems" class="switch-input" type="checkbox" role="switch" />
+      </label>
       <div id="ren-progress-box" hidden>
         <div class="ctrl-label" style="margin-bottom:5px">
           <span id="ren-status-txt">Rendering…</span>
@@ -330,8 +447,11 @@
         </div>
         <div class="progress-track"><div id="ren-bar" class="progress-fill"></div></div>
       </div>
+      <div id="ren-batch-queue-mount" class="ren-batch-mount"></div>
     </div>
     <div class="dlg-footer">
+      <button id="btn-ren-queue" class="btn" data-tip="Add to Queue::Queue this render or selected regions for sequential batch export">Add to Queue</button>
+      <span style="flex:1"></span>
       <button id="btn-ren-cancel" class="btn danger" hidden>Cancel Render</button>
       <button class="btn" data-close-dialog="dlg-render">Close</button>
       <button id="btn-ren-start" class="btn primary">Start Render</button>
@@ -388,11 +508,23 @@
       <button class="btn ghost icon-only" data-close-dialog="dlg-cmd" aria-label="Close command palette" data-tip="Close|Esc|Close this palette">×</button>
     </div>
     <div class="dlg-body">
-      <input id="cmd-search" class="text-input" placeholder="Search actions, presets, or shortcuts…" autocomplete="off" aria-label="Search commands" />
+      <input id="cmd-search" class="text-input" placeholder="Search actions, tools, transitions, or shortcuts…" autocomplete="off" aria-label="Search commands" />
       <div id="cmd-list" class="cmd-list" role="listbox"></div>
     </div>
   </dialog>
 
-  <script type="module" src="./js/app.js?v=6"></script>
+  <!-- Reusable VOD / Keymap / Recovery / Attributes Studio Dialog -->
+  <dialog id="dlg-tool" class="studio-dialog wide">
+    <div class="dlg-header">
+      <span id="dlg-tool-title" class="dlg-title">Studio Tool</span>
+      <button class="btn ghost icon-only" data-close-dialog="dlg-tool" aria-label="Close tool dialog" data-tip="Close|Esc|Close this dialog">×</button>
+    </div>
+    <div id="dlg-tool-body" class="dlg-body"></div>
+    <div id="dlg-tool-footer" class="dlg-footer">
+      <button class="btn" data-close-dialog="dlg-tool">Close</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/app.js?v=8"></script>
 </body>
 </html>

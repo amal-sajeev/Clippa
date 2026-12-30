@@ -1,8 +1,42 @@
-// Left Dock (Captions, Media Bin, Speakers), Right Inspector (Text, Motion, Pan/Crop, FX, Audio, Log),
-// Visual Color Swatch Presets, Generalized NLE Parameter Rows, and Floating Studio Tooltip System.
+// Left Dock (Captions, Media Bin, Speakers, VEGAS Transitions [Alt+7], Timeline Index),
+// Right Inspector (Text w/ Visual Aa Swatches, Motion, Crop/KenBurns/CornerPin/Masks,
+// FX/ColorWheels/Curves/LUT/Transitions, Audio/8-Band-EQ/Voice/Dynamics/Buses, Log/Recovery),
+// Generalized NLE Parameter Rows, and Floating Studio Tooltip System.
 
 import { api, fmtTime } from "./api.js";
 import { resolveSubStyle } from "./preview.js";
+import { FADE_CURVES, detectOverlaps } from "./evaluator.js";
+import {
+  renderParametricEqUi,
+  defaultEqBands,
+  createAudioFxNode,
+} from "./audio_engine.js";
+import {
+  renderTransitionsBrowser,
+  renderTransitionProperties,
+} from "./transitions.js";
+import {
+  renderFxChainUi,
+  renderColorWheelsUi,
+  renderColorCurvesUi,
+  defaultColorWheels,
+  defaultColorCurves,
+  defaultKenBurnsConfig,
+  swapKenBurnsBoxes,
+  defaultCornerPinConfig,
+  defaultMaskConfig,
+} from "./fx_color.js";
+import {
+  renderTimelineIndex,
+  renderProxyControls,
+  generateProxyForAsset,
+  openReplaceMediaDialog,
+  openAuditionsDialog,
+  openPasteAttributesDialog,
+  openRecoveryAndVersionsDialog,
+  saveVersionSnapshot,
+  openRegionsAndBatchExportDialog,
+} from "./vod_tools.js";
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -45,7 +79,6 @@ function hexToRgba(hex, alpha = 1) {
   return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha))})`;
 }
 
-/** Build a CSS text-shadow approximation of stacked outlines + drop shadow for live preset swatch previews. */
 function buildSwatchTextShadow(st) {
   const parts = [];
   const strokes = [...(st.strokes || [])].sort((a, b) => (a.width || 0) - (b.width || 0));
@@ -158,10 +191,28 @@ export class InspectorView {
     this.inspBody = document.getElementById("insp-body");
     this.inspMeta = document.getElementById("insp-meta");
     this.inspTarget = document.getElementById("insp-target");
+    this.inlineEditorWrap = document.getElementById("inline-caption-editor");
     this.subEditor = document.getElementById("sub-text-editor");
     this.subEditorTc = document.getElementById("sub-editor-tc");
     this.captionSearch = "";
     this.captionSpeakerFilter = "all";
+
+    this._leftDisposer = null;
+    this._rightDisposers = [];
+  }
+
+  disposeLeft() {
+    if (this._leftDisposer?.destroy) {
+      try { this._leftDisposer.destroy(); } catch { /* ignore */ }
+    }
+    this._leftDisposer = null;
+  }
+
+  disposeRight() {
+    for (const d of this._rightDisposers) {
+      try { d?.destroy?.(); } catch { /* ignore */ }
+    }
+    this._rightDisposers = [];
   }
 
   /** Generalized NLE Parameter Row: label + tooltip + filled slider + editable numeric input + reset button. */
@@ -252,6 +303,7 @@ export class InspectorView {
   }
 
   renderLeft() {
+    this.disposeLeft();
     const tab = this.app.leftTab;
     document.querySelectorAll("[data-left-tab]").forEach((b) => {
       const active = b.dataset.leftTab === tab;
@@ -261,6 +313,11 @@ export class InspectorView {
     this.leftBody.setAttribute("aria-labelledby", `tab-left-${tab}`);
     this.leftBody.innerHTML = "";
     const proj = this.app.project;
+
+    // Show inline caption editor on Captions tab (or whenever a caption is actively selected)
+    if (this.inlineEditorWrap) {
+      this.inlineEditorWrap.hidden = tab !== "captions" && !this.app.selectedSubId;
+    }
 
     if (tab === "captions") {
       this.leftMeta.textContent = `${proj.subtitles.length} events`;
@@ -323,25 +380,55 @@ export class InspectorView {
           el("button", { class: "btn compact", text: "+ Audio", "data-tip": "Import Audio::Add music or sound effects", onClick: () => this.app.openMedia("audio") }),
         ])
       );
+      const proxyWrap = el("div");
+      renderProxyControls(proxyWrap, this.app);
+      this.leftBody.appendChild(proxyWrap);
+
       if (!proj.assets.length) {
         this.leftBody.appendChild(
           el("div", { class: "empty-hint", text: "No media files yet. Use + Video, + Image, or + Audio above." })
         );
       } else {
         for (const ast of proj.assets) {
+          const rangeCount = (ast.source_ranges || []).length;
+          const proxyReady = ast.proxy_status === "ready" || Boolean(ast.proxy_path);
           this.leftBody.appendChild(
             el("div", { class: "speaker-row" }, [
               el("div", { class: "sub-item-top" }, [
-                el("span", { class: "badge", text: ast.kind.toUpperCase() }),
+                el("div", { class: "ctrl-inline" }, [
+                  el("span", { class: "badge", text: ast.kind.toUpperCase() }),
+                  proxyReady ? el("span", { class: "badge", text: "Proxy" }) : null,
+                  rangeCount > 0 ? el("span", { class: "badge", text: `${rangeCount} range${rangeCount === 1 ? "" : "s"}` }) : null,
+                ]),
                 el("span", { class: "sub-item-time", text: `${ast.width}×${ast.height} · ${fmtTime(ast.duration_ms)}` }),
               ]),
               el("div", { class: "sub-item-text", text: ast.name, "data-tip": ast.path || ast.name }),
               el("div", { class: "action-strip" }, [
                 el("button", {
+                  class: "btn compact primary",
+                  text: "Trimmer",
+                  "data-tip": "Open in Source Trimmer::Review this asset independently with I/O, Favorite/Reject, and Subclips",
+                  onClick: () => this.app.openAssetInTrimmer(ast.id),
+                }),
+                el("button", {
                   class: "btn compact",
-                  text: "Insert at Playhead",
+                  text: "Insert",
                   "data-tip": "Insert Clip::Place this asset on a matching track at the playhead",
                   onClick: () => this.app.insertAssetAtPlayhead(ast),
+                }),
+                ast.kind === "video"
+                  ? el("button", {
+                      class: "btn compact",
+                      text: proxyReady ? "Re-Proxy" : "Proxy",
+                      "data-tip": "Generate 720p Proxy::Create a lightweight edit proxy for fast scrubbing",
+                      onClick: () => generateProxyForAsset(this.app, ast.id, 720),
+                    })
+                  : null,
+                el("button", {
+                  class: "btn compact",
+                  text: "Replace",
+                  "data-tip": "Replace Media::Swap source file while keeping all timeline edits, trims, FX, and motion",
+                  onClick: () => openReplaceMediaDialog(this.app, ast.id),
                 }),
                 el("button", {
                   class: "btn compact danger",
@@ -354,7 +441,7 @@ export class InspectorView {
           );
         }
       }
-    } else {
+    } else if (tab === "speakers") {
       this.leftMeta.textContent = `${proj.speakers.length} profiles`;
       this.leftBody.appendChild(
         el("button", {
@@ -428,6 +515,32 @@ export class InspectorView {
           ])
         );
       });
+    } else if (tab === "transitions") {
+      this.leftMeta.textContent = "17 presets";
+      this._leftDisposer = renderTransitionsBrowser(
+        this.leftBody,
+        (descriptor) => {
+          this.app.draggingTransition = descriptor;
+          document.querySelectorAll(".tl-lane").forEach((l) => l.classList.add("trans-dragging"));
+          const cleanup = () => {
+            this.app.draggingTransition = null;
+            document.querySelectorAll(".tl-lane").forEach((l) => l.classList.remove("trans-dragging"));
+            window.removeEventListener("dragend", cleanup);
+          };
+          window.addEventListener("dragend", cleanup);
+        },
+        (descriptor, ev) => {
+          this.app.quickApplyTransition(descriptor, Boolean(ev?.shiftKey));
+        }
+      );
+    } else if (tab === "index") {
+      const total =
+        (proj.clips?.length || 0) +
+        (proj.subtitles?.length || 0) +
+        (proj.markers?.length || 0) +
+        (proj.regions?.length || 0);
+      this.leftMeta.textContent = `${total} items`;
+      renderTimelineIndex(this.leftBody, this.app);
     }
 
     this.syncSubEditor();
@@ -451,7 +564,7 @@ export class InspectorView {
           class: "empty-hint",
           text: proj.subtitles.length
             ? "No captions match your current filter."
-            : "No captions yet. Click + Caption, import SRT/ASS/VTT, or run Whisper AI.",
+            : "No captions yet. Click + Add, import SRT/ASS/VTT, or run Whisper AI.",
         })
       );
       return;
@@ -462,10 +575,11 @@ export class InspectorView {
     for (const sub of filtered) {
       const sp = proj.speakers.find((s) => s.id === sub.speaker_id);
       const isOv = overlaps.has(sub.id);
+      const isSel = sub.id === this.app.selectedSubId || this.app.selectedSubIds.has(sub.id);
       const item = el(
         "button",
         {
-          class: "sub-item" + (sub.id === this.app.selectedSubId ? " selected" : "") + (isOv ? " overlap" : ""),
+          class: "sub-item" + (isSel ? " selected" : "") + (isOv ? " overlap" : ""),
           onClick: () => this.app.selectSub(sub.id, true),
         },
         [
@@ -487,10 +601,11 @@ export class InspectorView {
   syncSubEditor() {
     const sub = this.app.project.subtitles.find((s) => s.id === this.app.selectedSubId);
     const hasSub = Boolean(sub);
+    const hasAnySel = hasSub || Boolean(this.app.selectedClipId) || this.app.selectedClipIds.size > 0 || this.app.selectedSubIds.size > 0;
     const ids = ["btn-sub-scream", "btn-sub-snap", "btn-sub-chain", "btn-sub-dup", "btn-sub-merge", "btn-sub-del"];
     for (const id of ids) {
       const b = document.getElementById(id);
-      if (b) b.disabled = id === "btn-sub-del" ? (!hasSub && !this.app.selectedClipId) : !hasSub;
+      if (b) b.disabled = id === "btn-sub-del" ? !hasAnySel : !hasSub;
     }
     if (sub) {
       if (document.activeElement !== this.subEditor) {
@@ -509,13 +624,44 @@ export class InspectorView {
 
   updateTargetBanner() {
     const tab = this.app.inspTab;
-    const proj = this.app.project;
+    const proj = this.app.getEditingScopeProject();
     this.inspTarget.innerHTML = "";
+
+    const totalSel = this.app.selectedClipIds.size + this.app.selectedSubIds.size;
+    if (totalSel > 1) {
+      this.inspTarget.appendChild(
+        el("span", { class: "target-banner-label" }, [
+          el("span", { class: "target-banner-kind", text: "Multi-Select:" }),
+          `${totalSel} events`,
+        ])
+      );
+      this.inspTarget.appendChild(
+        el("div", { class: "ctrl-inline" }, [
+          el("button", {
+            class: "btn compact",
+            style: "height:22px;padding:0 7px",
+            text: "Group (G)",
+            onClick: () => this.app.groupSelectedEvents(),
+          }),
+          el("button", {
+            class: "btn compact",
+            style: "height:22px;padding:0 7px",
+            text: "Paste Attrs",
+            onClick: () => openPasteAttributesDialog(this.app),
+          }),
+        ])
+      );
+      return;
+    }
+
     let kind = "Target";
     let label = "Project Default";
     let resetFn = null;
 
-    if (tab === "text" || tab === "motion") {
+    if (tab === "fx" && (this.app.selectedOverlapId || this.app.selectedFadeTransition)) {
+      kind = "Transition";
+      label = this.app.selectedFadeTransition ? "Event Fade Transition" : "Overlap Transition";
+    } else if (tab === "text" || tab === "motion") {
       const sub = proj.subtitles.find((s) => s.id === this.app.selectedSubId);
       if (sub && (tab === "text" || this.app.motionPanel.scope === "caption")) {
         kind = "Caption";
@@ -534,8 +680,9 @@ export class InspectorView {
       kind = cl?.kind === "fx" ? "FX Clip" : "Clip";
       label = cl ? (cl.label || cl.kind) : "None loaded";
     } else if (tab === "audio") {
-      kind = "Mixer";
-      label = "Master + Tracks";
+      const cl = this.app.getActiveAudioOrVideoClip();
+      kind = cl ? "Audio Clip" : "Mixer";
+      label = cl ? (cl.label || cl.kind) : "Master + Buses";
     } else {
       kind = "History";
       label = `${this.app.undoItems?.length || 0} undo steps`;
@@ -555,6 +702,7 @@ export class InspectorView {
   }
 
   renderRight() {
+    this.disposeRight();
     const tab = this.app.inspTab;
     document.querySelectorAll("[data-insp-tab]").forEach((b) => {
       const active = b.dataset.inspTab === tab;
@@ -562,7 +710,7 @@ export class InspectorView {
       b.setAttribute("aria-selected", active ? "true" : "false");
     });
     this.inspBody.setAttribute("aria-labelledby", `tab-insp-${tab}`);
-    const labels = { text: "Text Style", motion: "Track Motion", crop: "Pan & Crop", fx: "Effects", audio: "Audio Mixer", log: "History & Log" };
+    const labels = { text: "Text Style", motion: "Track Motion", crop: "Pan, Crop & Masks", fx: "FX, Color & Transitions", audio: "Audio Studio", log: "History & Recovery" };
     this.inspMeta.textContent = labels[tab] || "Inspector";
     this.updateTargetBanner();
     this.inspBody.innerHTML = "";
@@ -580,6 +728,7 @@ export class InspectorView {
     const sub = proj.subtitles.find((s) => s.id === this.app.selectedSubId);
     if (sub) {
       return {
+        sub,
         style: resolveSubStyle(proj, sub),
         commit: (next, label = "Edit style") => { sub.style_override = next; this.app.commitProject(label); },
         live: (next) => { sub.style_override = next; this.app.preview.renderOverlay(); },
@@ -588,6 +737,7 @@ export class InspectorView {
     const tr = proj.tracks.find((t) => t.id === this.app.activeTrackId && t.kind === "subtitle");
     const target = tr ? tr.style : proj.default_style;
     return {
+      sub: null,
       style: structuredClone(target),
       commit: (next, label = "Edit track style") => {
         if (tr) tr.style = next;
@@ -606,7 +756,7 @@ export class InspectorView {
     const ed = this.getEditableStyle();
     const st = ed.style;
 
-    // 1. Visual Color & Style Swatches (NO weird text titles!)
+    // 1. Visual Color & Style Swatches (preserved Aa preview squares!)
     const allPresets = [...(this.app.presets || []), ...(this.app.project.user_presets || [])];
     const swatchGrid = el("div", { class: "swatch-grid" });
     allPresets.forEach((pr, idx) => {
@@ -836,7 +986,7 @@ export class InspectorView {
     }
     this.inspBody.appendChild(makeAccordion("Backdrop Box", Boolean(box.enabled), boxBody));
 
-    // 5. Placement Anchor Grid & Entry/Exit Transitions
+    // 5. Placement Anchor Grid, Transitions & Fade Curves
     const pos = st.position || { alignment: "center", vertical: "bottom" };
     const anchorGrid = el("div", { class: "anchor-grid" });
     const cells = [
@@ -872,66 +1022,257 @@ export class InspectorView {
       ["slide_right", "Slide Right"], ["rotate_out", "Rotate Out"],
     ];
 
-    this.inspBody.appendChild(
-      makeAccordion("Placement & Transitions", false, [
-        el("div", { class: "ctrl-inline", style: "justify-content:space-between" }, [
-          el("span", { class: "param-label", text: "Screen Anchor" }),
-          anchorGrid,
+    const placeChildren = [
+      el("div", { class: "ctrl-inline", style: "justify-content:space-between" }, [
+        el("span", { class: "param-label", text: "Screen Anchor" }),
+        anchorGrid,
+      ]),
+      el("div", { class: "grid-2" }, [
+        el("div", { class: "ctrl-row" }, [
+          el("label", { class: "ctrl-label", text: "Entry Animation" }),
+          el("select", {
+            class: "select-input",
+            "aria-label": "Entry animation",
+            onChange: (e) => { st.transition = { ...tr, entry: e.target.value }; ed.commit(st, "Change entry transition"); },
+          }, transOpts.map(([v, t]) => el("option", { value: v, text: t, selected: tr.entry === v }))),
         ]),
+        el("div", { class: "ctrl-row" }, [
+          el("label", { class: "ctrl-label", text: "Exit Animation" }),
+          el("select", {
+            class: "select-input",
+            "aria-label": "Exit animation",
+            onChange: (e) => { st.transition = { ...tr, exit: e.target.value }; ed.commit(st, "Change exit transition"); },
+          }, exitOpts.map(([v, t]) => el("option", { value: v, text: t, selected: tr.exit === v }))),
+        ]),
+      ]),
+      this.makeParamRow({
+        label: "Entry Duration", tooltip: "Length of the entrance transition in milliseconds", value: tr.entry_duration ?? 200, defaultValue: 200, min: 40, max: 1200, step: 20, unit: "ms", decimals: 0,
+        onLive: (v) => { st.transition = { ...tr, entry_duration: v }; ed.live(st); },
+        onCommit: () => ed.commit(st, "Adjust entry duration"),
+      }),
+    ];
+    if (ed.sub) {
+      const curves = ["linear", "fast", "slow", "smooth", "sharp"];
+      placeChildren.push(
         el("div", { class: "grid-2" }, [
           el("div", { class: "ctrl-row" }, [
-            el("label", { class: "ctrl-label", text: "Entry Animation" }),
+            el("label", { class: "ctrl-label", text: "Fade-In Curve" }),
             el("select", {
               class: "select-input",
-              "aria-label": "Entry animation",
-              "data-tip": "Entry Transition::Automatic entrance animation synced to export",
-              onChange: (e) => { st.transition = { ...tr, entry: e.target.value }; ed.commit(st, "Change entry transition"); },
-            }, transOpts.map(([v, t]) => el("option", { value: v, text: t, selected: tr.entry === v }))),
+              onChange: (e) => { ed.sub.fade_in_curve = e.target.value; this.app.commitProject("Set fade-in curve"); },
+            }, curves.map((c) => el("option", { value: c, text: c[0].toUpperCase() + c.slice(1), selected: (ed.sub.fade_in_curve || "fast") === c }))),
           ]),
           el("div", { class: "ctrl-row" }, [
-            el("label", { class: "ctrl-label", text: "Exit Animation" }),
+            el("label", { class: "ctrl-label", text: "Fade-Out Curve" }),
             el("select", {
               class: "select-input",
-              "aria-label": "Exit animation",
-              "data-tip": "Exit Transition::Automatic exit animation synced to export",
-              onChange: (e) => { st.transition = { ...tr, exit: e.target.value }; ed.commit(st, "Change exit transition"); },
-            }, exitOpts.map(([v, t]) => el("option", { value: v, text: t, selected: tr.exit === v }))),
+              onChange: (e) => { ed.sub.fade_out_curve = e.target.value; this.app.commitProject("Set fade-out curve"); },
+            }, curves.map((c) => el("option", { value: c, text: c[0].toUpperCase() + c.slice(1), selected: (ed.sub.fade_out_curve || "fast") === c }))),
           ]),
-        ]),
-        this.makeParamRow({
-          label: "Entry Duration", tooltip: "Length of the entrance transition in milliseconds", value: tr.entry_duration ?? 200, defaultValue: 200, min: 40, max: 1200, step: 20, unit: "ms", decimals: 0,
-          onLive: (v) => { st.transition = { ...tr, entry_duration: v }; ed.live(st); },
-          onCommit: () => ed.commit(st, "Adjust entry duration"),
-        }),
-      ])
-    );
+        ])
+      );
+    }
+    this.inspBody.appendChild(makeAccordion("Placement & Transitions", false, placeChildren));
   }
 
   renderCropTab() {
     const clip = this.app.getActiveVideoClip();
     if (!clip) {
-      this.inspBody.appendChild(el("div", { class: "empty-hint", text: "Open a video clip to adjust Event Pan/Crop framing." }));
+      this.inspBody.appendChild(el("div", { class: "empty-hint", text: "Open or select a video/overlay clip to adjust Pan/Crop, Ken Burns, 4-Corner Pin, and Masks." }));
       return;
     }
+
     this.inspBody.appendChild(
-      makeAccordion("Quick Framing", true, [
+      makeAccordion("Quick Framing & Takes", true, [
         el("div", { class: "action-strip" }, [
           el("button", { class: "btn compact", text: "Full 100%", "data-tip": "Reset Framing::Restore full 16:9 frame", onClick: () => { clip.scale = 1; clip.pos_x = 0; clip.pos_y = 0; clip.rotation_deg = 0; clip.zoom_mode = "none"; this.app.commitProject("Reset framing"); } }),
           el("button", { class: "btn compact", text: "Punch 1.5×", "data-tip": "1.5× Zoom::Quick mild zoom-in for emphasis", onClick: () => { clip.scale = 1.5; clip.zoom_mode = "none"; this.app.commitProject("Zoom 1.5x"); } }),
           el("button", { class: "btn compact", text: "Snap 2.25× (Z)", "data-tip": "Snap Zoom|Z|Punch into avatar/corner reaction", onClick: () => this.app.toggleSnapZoom() }),
           el("button", { class: "btn compact", text: "PiP Corner", "data-tip": "Picture in Picture::Shrink clip to top-right overlay corner", onClick: () => { clip.zoom_mode = "pip_tr"; this.app.commitProject("Set PiP Top-Right"); } }),
+          el("button", { class: "btn compact", text: "Auditions", "data-tip": "Auditions / Alternate Takes|T|Manage alternate takes in this clip slot", onClick: () => openAuditionsDialog(this.app, clip.id) }),
+          el("button", { class: "btn compact", text: "Replace Media", "data-tip": "Replace Media::Relink clip asset while preserving edits", onClick: () => openReplaceMediaDialog(this.app, clip.id) }),
         ]),
       ])
     );
+
     this.inspBody.appendChild(
-      makeAccordion("Transform", true, [
-        this.makeParamRow({ label: "Scale", tooltip: "Uniform clip zoom factor", value: (clip.scale ?? 1) * 100, defaultValue: 100, min: 25, max: 350, step: 2, unit: "%", decimals: 0, onLive: (v) => { clip.scale = v / 100; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Scale clip") }),
+      makeAccordion("Transform & Crop", true, [
+        this.makeParamRow({ label: "Scale", tooltip: "Uniform clip zoom factor", value: (clip.scale ?? 1) * 100, defaultValue: 100, min: 15, max: 350, step: 2, unit: "%", decimals: 0, onLive: (v) => { clip.scale = v / 100; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Scale clip") }),
         this.makeParamRow({ label: "Position X", tooltip: "Horizontal pan offset", value: clip.pos_x ?? 0, defaultValue: 0, min: -960, max: 960, step: 2, unit: "px", decimals: 0, onLive: (v) => { clip.pos_x = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Pan clip X") }),
         this.makeParamRow({ label: "Position Y", tooltip: "Vertical pan offset", value: clip.pos_y ?? 0, defaultValue: 0, min: -540, max: 540, step: 2, unit: "px", decimals: 0, onLive: (v) => { clip.pos_y = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Pan clip Y") }),
         this.makeParamRow({ label: "Rotation", tooltip: "Rotate clip around center", value: clip.rotation_deg ?? 0, defaultValue: 0, min: -180, max: 180, step: 0.5, unit: "°", decimals: 1, onLive: (v) => { clip.rotation_deg = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Rotate clip") }),
         this.makeParamRow({ label: "Opacity", tooltip: "Layer opacity", value: clip.opacity ?? 1, defaultValue: 1, min: 0, max: 1, step: 0.02, unit: "", decimals: 2, onLive: (v) => { clip.opacity = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust clip opacity") }),
+        this.makeParamRow({ label: "Corner Radius", tooltip: "Rounded PiP / overlay corners", value: clip.corner_radius ?? 0, defaultValue: 0, min: 0, max: 120, step: 2, unit: "px", decimals: 0, onLive: (v) => { clip.corner_radius = v; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust corner radius") }),
       ])
     );
+
+    // Ken Burns Start/End Interactive Boxes
+    const kb = clip.ken_burns || defaultKenBurnsConfig();
+    if (!kb.start_rect) kb.start_rect = { ...(kb.start || { x: 0, y: 0, w: 1, h: 1 }) };
+    if (!kb.end_rect) kb.end_rect = { ...(kb.end || { x: 0.15, y: 0.12, w: 0.7, h: 0.7 }) };
+    const syncKb = (nextKb) => {
+      nextKb.start = nextKb.start_rect;
+      nextKb.end = nextKb.end_rect;
+      nextKb.curve = nextKb.easing || "smooth";
+      clip.ken_burns = nextKb;
+    };
+    const kbBody = [
+      el("label", { class: "toggle-row", "data-tip": "Ken Burns Framing Boxes::Enable draggable green START and red END boxes directly on the Preview Stage" }, [
+        el("span", { text: "Enable Ken Burns Boxes" }),
+        el("input", {
+          type: "checkbox",
+          class: "switch-input",
+          role: "switch",
+          checked: Boolean(kb.enabled),
+          onChange: (e) => {
+            kb.enabled = e.target.checked;
+            syncKb(kb);
+            this.app.commitProject(kb.enabled ? "Enable Ken Burns" : "Disable Ken Burns");
+          },
+        }),
+      ]),
+    ];
+    if (kb.enabled) {
+      kbBody.push(
+        el("div", { class: "panel-meta", text: "Drag green START and red END boxes directly on the Preview Stage." }),
+        el("div", { class: "action-strip" }, [
+          el("button", {
+            class: "btn compact",
+            text: "Swap Start ↔ End",
+            "data-tip": "Swap Ken Burns::Reverse zoom-in to zoom-out instantly",
+            onClick: () => {
+              const swapped = swapKenBurnsBoxes(kb);
+              syncKb(swapped);
+              this.app.commitProject("Swap Ken Burns boxes");
+            },
+          }),
+          el("button", {
+            class: "btn compact",
+            text: "Reset Boxes",
+            onClick: () => {
+              const fresh = { ...defaultKenBurnsConfig(), enabled: true };
+              syncKb(fresh);
+              this.app.commitProject("Reset Ken Burns");
+            },
+          }),
+        ]),
+        el("div", { class: "ctrl-row" }, [
+          el("label", { class: "ctrl-label", text: "Easing Curve" }),
+          el("select", {
+            class: "select-input",
+            onChange: (e) => {
+              kb.easing = e.target.value;
+              syncKb(kb);
+              this.app.commitProject("Change Ken Burns easing");
+            },
+          }, ["linear", "smooth", "fast", "slow", "sharp"].map((c) => el("option", { value: c, text: c[0].toUpperCase() + c.slice(1), selected: (kb.easing || "smooth") === c }))),
+        ])
+      );
+    }
+    this.inspBody.appendChild(makeAccordion("Ken Burns Start / End Boxes", Boolean(kb.enabled), kbBody));
+
+    // 4-Corner Perspective Pin
+    const pin = clip.corner_pin || defaultCornerPinConfig();
+    const pinBody = [
+      el("label", { class: "toggle-row", "data-tip": "4-Corner Perspective Pin::Warp clip corners to match angled monitors, signs, or tilted surfaces" }, [
+        el("span", { text: "Enable 4-Corner Pin" }),
+        el("input", {
+          type: "checkbox",
+          class: "switch-input",
+          role: "switch",
+          checked: Boolean(pin.enabled),
+          onChange: (e) => {
+            pin.enabled = e.target.checked;
+            clip.corner_pin = pin;
+            this.app.commitProject(pin.enabled ? "Enable 4-Corner Pin" : "Disable 4-Corner Pin");
+          },
+        }),
+      ]),
+    ];
+    if (pin.enabled) {
+      pinBody.push(
+        el("div", { class: "panel-meta", text: "Drag the 4 corner circles directly on the Preview Stage." }),
+        el("button", {
+          class: "btn compact",
+          text: "Reset 4 Corners",
+          onClick: () => {
+            clip.corner_pin = { ...defaultCornerPinConfig(), enabled: true };
+            this.app.commitProject("Reset 4-Corner Pin");
+          },
+        })
+      );
+    }
+    this.inspBody.appendChild(makeAccordion("4-Corner Perspective Pin", Boolean(pin.enabled), pinBody));
+
+    // Shape & Bézier Masks
+    const mask = clip.mask || defaultMaskConfig("rect");
+    const maskBody = [
+      el("label", { class: "toggle-row", "data-tip": "Shape / Bézier Mask::Crop or isolate effects inside a feathered rectangle, ellipse, or Bézier polygon" }, [
+        el("span", { text: "Enable Clip Mask" }),
+        el("input", {
+          type: "checkbox",
+          class: "switch-input",
+          role: "switch",
+          checked: Boolean(mask.enabled),
+          onChange: (e) => {
+            mask.enabled = e.target.checked;
+            clip.mask = mask;
+            this.app.commitProject(mask.enabled ? "Enable clip mask" : "Disable clip mask");
+          },
+        }),
+      ]),
+    ];
+    if (mask.enabled) {
+      maskBody.push(
+        el("div", { class: "ctrl-row" }, [
+          el("label", { class: "ctrl-label", text: "Mask Shape" }),
+          el("select", {
+            class: "select-input",
+            onChange: (e) => {
+              mask.shape = e.target.value;
+              clip.mask = mask;
+              this.app.commitProject("Change mask shape");
+            },
+          }, [["rect", "Rectangle"], ["ellipse", "Ellipse"], ["bezier", "Bézier Polygon"]].map(([v, t]) => el("option", { value: v, text: t, selected: (mask.shape || "rect") === v }))),
+        ]),
+        el("label", { class: "toggle-row", "data-tip": "Invert Mask::Cut out the interior instead of keeping it" }, [
+          el("span", { text: "Invert Mask" }),
+          el("input", {
+            type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(mask.invert),
+            onChange: (e) => { mask.invert = e.target.checked; clip.mask = mask; this.app.commitProject("Toggle invert mask"); },
+          }),
+        ]),
+        el("label", { class: "toggle-row", "data-tip": "Apply to FX Only::Keep original video outside mask and apply color/FX only inside" }, [
+          el("span", { text: "Apply Mask to FX Only" }),
+          el("input", {
+            type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(mask.apply_to_fx_only),
+            onChange: (e) => { mask.apply_to_fx_only = e.target.checked; clip.mask = mask; this.app.commitProject("Toggle FX-only mask"); },
+          }),
+        ]),
+        this.makeParamRow({ label: "Feather", tooltip: "Softness of the mask edge in pixels", value: mask.feather ?? 0, defaultValue: 0, min: 0, max: 80, step: 1, unit: "px", decimals: 0, onLive: (v) => { mask.feather = v; clip.mask = mask; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust mask feather") }),
+        this.makeParamRow({ label: "Mask Width", tooltip: "Mask width fraction", value: (mask.w ?? 0.55) * 100, defaultValue: 55, min: 5, max: 100, step: 1, unit: "%", decimals: 0, onLive: (v) => { mask.w = v / 100; clip.mask = mask; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust mask width") }),
+        this.makeParamRow({ label: "Mask Height", tooltip: "Mask height fraction", value: (mask.h ?? 0.55) * 100, defaultValue: 55, min: 5, max: 100, step: 1, unit: "%", decimals: 0, onLive: (v) => { mask.h = v / 100; clip.mask = mask; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust mask height") }),
+        this.makeParamRow({ label: "Mask Rotation", tooltip: "Rotate shape mask", value: mask.rotation_deg ?? 0, defaultValue: 0, min: -180, max: 180, step: 1, unit: "°", decimals: 0, onLive: (v) => { mask.rotation_deg = v; clip.mask = mask; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Rotate mask") }),
+        mask.shape === "bezier"
+          ? el("button", {
+              class: "btn compact",
+              text: "+ Add Vertex Point",
+              onClick: () => {
+                if (!Array.isArray(mask.points)) mask.points = defaultMaskConfig("bezier").points;
+                const last = mask.points[mask.points.length - 1] || { x: 0.5, y: 0.5 };
+                const first = mask.points[0] || { x: 0.5, y: 0.5 };
+                const mx = (last.x + first.x) * 0.5;
+                const my = (last.y + first.y) * 0.5;
+                mask.points.push({ x: mx, y: my, in_x: mx, in_y: my, out_x: mx, out_y: my });
+                clip.mask = mask;
+                this.app.commitProject("Add Bézier mask point");
+              },
+            })
+          : null
+      );
+    }
+    this.inspBody.appendChild(makeAccordion("Shape & Bézier Masks", Boolean(mask.enabled), maskBody));
+
     this.inspBody.appendChild(
       makeAccordion("Compositing & Chroma Key", false, [
         el("div", { class: "ctrl-row" }, [
@@ -955,8 +1296,180 @@ export class InspectorView {
   }
 
   renderFxTab() {
+    // 1. VEGAS Transition Properties when an overlap or fade transition is selected!
+    const activeTr = this.app.getSelectedTransitionObject();
+    if (activeTr) {
+      const trMount = el("div");
+      const disposer = renderTransitionProperties(trMount, activeTr.descriptor, {
+        onLive: (updated) => {
+          activeTr.apply(updated);
+          this.app.preview.renderStageAt(this.app.playheadMs);
+        },
+        onCommit: (updated) => {
+          activeTr.apply(updated);
+          this.app.commitProject("Edit transition properties");
+        },
+        onConvertToCrossfade: activeTr.convertToCrossfade,
+        onConvertToCut: activeTr.convertToCut,
+        onSavePreset: (trDesc) => {
+          if (!this.app.project.fx_presets) this.app.project.fx_presets = [];
+          const name = window.prompt("Save transition preset name:", `${trDesc.kind} Custom`);
+          if (!name || !name.trim()) return;
+          this.app.project.fx_presets.push({
+            id: `fxp_${Date.now()}`,
+            name: name.trim(),
+            kind: "transition",
+            transition_kind: trDesc.kind,
+            transition_params: structuredClone(trDesc.params || {}),
+          });
+          this.app.commitProject(`Save transition preset: ${name.trim()}`);
+        },
+      });
+      if (disposer) this._rightDisposers.push(disposer);
+      this.inspBody.appendChild(makeAccordion("VEGAS Transition Properties", true, [trMount]));
+    }
+
+    // Split-Screen Before/After Toggle Strip
+    this.inspBody.appendChild(
+      el("div", { class: "action-strip" }, [
+        el("button", {
+          class: "btn compact" + (this.app.compareSplitEnabled ? " active" : ""),
+          text: this.app.compareSplitEnabled ? "Split Compare: On" : "Before / After Split",
+          "data-tip": "Split-Screen Before/After::Drag the vertical stage divider to compare original footage against active FX & color",
+          onClick: () => this.app.toggleCompareSplit(),
+        }),
+        el("button", {
+          class: "btn compact" + (this.app.showScopes ? " active" : ""),
+          text: "Video Scopes",
+          "data-tip": "Toggle Video Scopes::Open live Luma Waveform & RGB Parade",
+          onClick: () => this.app.toggleScopes(),
+        }),
+      ])
+    );
+
     const clip = this.app.getActiveVideoClip();
     if (clip) {
+      // 2. Stackable Event FX Chain (fx_color.js)
+      const fxMount = el("div");
+      const fxDisp = renderFxChainUi(fxMount, clip.fx_chain || [], this.app.project.fx_presets || [], {
+        onLive: (nextChain) => {
+          clip.fx_chain = nextChain;
+          this.app.preview.renderStageAt(this.app.playheadMs);
+        },
+        onCommit: (nextChain) => {
+          clip.fx_chain = nextChain;
+          this.app.commitProject("Edit event FX chain");
+        },
+        onSavePreset: (chain) => {
+          if (!chain?.length) return;
+          const name = window.prompt("Save FX chain preset name:", `FX Preset ${(this.app.project.fx_presets?.length || 0) + 1}`);
+          if (!name || !name.trim()) return;
+          if (!this.app.project.fx_presets) this.app.project.fx_presets = [];
+          this.app.project.fx_presets.push({
+            id: `fxp_${Date.now()}`,
+            name: name.trim(),
+            kind: "video_fx",
+            video_fx: structuredClone(chain),
+          });
+          this.app.commitProject(`Save FX preset: ${name.trim()}`);
+        },
+      });
+      if (fxDisp) this._rightDisposers.push(fxDisp);
+      this.inspBody.appendChild(makeAccordion(`Event FX Chain (${clip.fx_chain?.length || 0})`, true, [fxMount]));
+
+      // 3. 4-Way Color Wheels (Global, Shadows, Midtones, Highlights)
+      const wheelsMount = el("div");
+      const wDisp = renderColorWheelsUi(wheelsMount, clip.color_wheels || defaultColorWheels(), {
+        onLive: (nextW) => {
+          clip.color_wheels = nextW;
+          this.app.preview.renderStageAt(this.app.playheadMs);
+        },
+        onCommit: (nextW) => {
+          clip.color_wheels = nextW;
+          this.app.commitProject("Adjust 4-Way Color Wheels");
+        },
+      });
+      if (wDisp) this._rightDisposers.push(wDisp);
+      this.inspBody.appendChild(makeAccordion("4-Way Color Wheels", Boolean(clip.color_wheels?.enabled), [wheelsMount]));
+
+      // 4. Luma & RGB Color Curves
+      const curvesMount = el("div");
+      const cDisp = renderColorCurvesUi(curvesMount, clip.color_curves || defaultColorCurves(), {
+        onLive: (nextC) => {
+          clip.color_curves = nextC;
+          this.app.preview.renderStageAt(this.app.playheadMs);
+        },
+        onCommit: (nextC) => {
+          clip.color_curves = nextC;
+          this.app.commitProject("Adjust Color Curves");
+        },
+      });
+      if (cDisp) this._rightDisposers.push(cDisp);
+      this.inspBody.appendChild(makeAccordion("Color Curves (Luma / RGB)", Boolean(clip.color_curves?.enabled), [curvesMount]));
+
+      // 5. .cube 3D LUT Support
+      const fileInp = el("input", {
+        type: "file",
+        accept: ".cube",
+        style: "display:none",
+        onChange: async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const text = await file.text();
+          const parsed = this.app.preview.registerCubeLut(file.name, text);
+          if (parsed) {
+            clip.lut_path = file.name;
+            clip.lut_strength = clip.lut_strength ?? 1;
+            this.app.commitProject(`Load LUT: ${file.name}`);
+          } else {
+            this.app.setStatus("Could not parse .cube LUT file", "err");
+          }
+        },
+      });
+      this.inspBody.appendChild(
+        makeAccordion("3D .cube LUT", Boolean(clip.lut_path), [
+          fileInp,
+          el("div", { class: "action-strip" }, [
+            el("button", {
+              class: "btn compact primary",
+              text: "Pick .cube LUT…",
+              "data-tip": "Load 3D LUT::Open a .cube look-up table for live preview and export",
+              onClick: async () => {
+                try {
+                  const res = await api.pickLut();
+                  if (res?.ok && res.path) {
+                    clip.lut_path = res.path;
+                    if (res.cube_text) this.app.preview.registerCubeLut(res.path, res.cube_text);
+                    this.app.commitProject(`Load LUT: ${res.path}`);
+                    return;
+                  }
+                } catch {
+                  // Fallback to browser file input
+                }
+                fileInp.click();
+              },
+            }),
+            clip.lut_path
+              ? el("button", {
+                  class: "btn compact danger",
+                  text: "Clear LUT",
+                  onClick: () => {
+                    clip.lut_path = "";
+                    this.app.commitProject("Remove LUT");
+                  },
+                })
+              : null,
+          ]),
+          el("div", { class: "panel-meta mono", text: clip.lut_path ? `Active: ${clip.lut_path}` : "No .cube LUT loaded" }),
+          this.makeParamRow({
+            label: "LUT Intensity", tooltip: "Blend amount of the 3D LUT look", value: (clip.lut_strength ?? 1) * 100, defaultValue: 100, min: 0, max: 100, step: 2, unit: "%", decimals: 0,
+            onLive: (v) => { clip.lut_strength = v / 100; this.app.preview.renderStageAt(this.app.playheadMs); },
+            onCommit: () => this.app.commitProject("Adjust LUT intensity"),
+          }),
+        ])
+      );
+
+      // 6. Basic Color & Exposure
       const colorBody = [
         this.makeParamRow({ label: "Saturation", tooltip: "0% = grayscale, 100% = original, 200% = vivid", value: (clip.saturation ?? 1) * 100, defaultValue: 100, min: 0, max: 200, step: 5, unit: "%", decimals: 0, onLive: (v) => { clip.saturation = v / 100; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust saturation") }),
         this.makeParamRow({ label: "Contrast", tooltip: "Adjust dynamic range between shadows and highlights", value: (clip.contrast ?? 1) * 100, defaultValue: 100, min: 50, max: 200, step: 5, unit: "%", decimals: 0, onLive: (v) => { clip.contrast = v / 100; this.app.preview.applyVideoTransform(); }, onCommit: () => this.app.commitProject("Adjust contrast") }),
@@ -971,36 +1484,282 @@ export class InspectorView {
       ];
       if (clip.kind === "fx") {
         colorBody.push(
-          this.makeParamRow({ label: "Vignette Strength", tooltip: "Darken frame edges for dramatic focus", value: (clip.vignette_strength ?? 0) * 100, defaultValue: 70, min: 0, max: 95, step: 5, unit: "%", decimals: 0, onLive: (v) => { clip.vignette_mode = v > 0 ? "soft" : "none"; clip.vignette_strength = v / 100; this.app.preview.renderOverlay(); }, onCommit: () => this.app.commitProject("Adjust vignette") })
+          this.makeParamRow({ label: "Vignette Strength", tooltip: "Darken frame edges for dramatic focus", value: (clip.vignette_strength ?? 0) * 100, defaultValue: 70, min: 0, max: 95, step: 5, unit: "%", decimals: 0, onLive: (v) => { clip.vignette_mode = v > 0 ? "soft" : "none"; clip.vignette_strength = v / 100; this.app.preview.renderStageAt(this.app.playheadMs); }, onCommit: () => this.app.commitProject("Adjust vignette") })
         );
       }
       this.inspBody.appendChild(
-        makeAccordion(clip.kind === "fx" ? `FX Clip: ${clip.label}` : "Color Grading", true, colorBody,
+        makeAccordion(clip.kind === "fx" ? `FX Clip: ${clip.label}` : "Basic Exposure", false, colorBody,
           el("button", {
             class: "btn compact", style: "height:22px;padding:0 7px", text: "Reset",
-            "data-tip": "Reset Color::Restore neutral saturation, contrast, and brightness",
-            onClick: (e) => { e.preventDefault(); e.stopPropagation(); clip.saturation = 1; clip.contrast = 1; clip.brightness = 0; clip.invert_cursed = false; this.app.commitProject("Reset color grading"); },
+            onClick: (e) => { e.preventDefault(); e.stopPropagation(); clip.saturation = 1; clip.contrast = 1; clip.brightness = 0; clip.invert_cursed = false; this.app.commitProject("Reset basic exposure"); },
           })
         )
       );
     }
 
     this.inspBody.appendChild(
-      makeAccordion("Add Adjustment FX Clip", true, [
+      makeAccordion("Add Adjustment FX Clip", false, [
         el("div", { class: "action-strip" }, [
-          el("button", { class: "btn compact", text: "Vignette", "data-tip": "Add Vignette::Drop a 3.5s soft dark vignette on the FX bus", onClick: () => this.app.addFxClip("Vignette", { vignette_mode: "soft", vignette_strength: 0.72 }) }),
-          el("button", { class: "btn compact", text: "Grayscale", "data-tip": "Add Grayscale::Drop a monochrome flashback FX clip", onClick: () => this.app.addFxClip("Grayscale", { saturation: 0 }) }),
-          el("button", { class: "btn compact", text: "High Contrast", "data-tip": "Add High Contrast::Punch up saturation and contrast", onClick: () => this.app.addFxClip("High Contrast", { contrast: 1.45, saturation: 1.25 }) }),
-          el("button", { class: "btn compact", text: "Invert", "data-tip": "Add Invert::Drop a dramatic color-invert FX clip", onClick: () => this.app.addFxClip("Invert", { invert_cursed: true }) }),
+          el("button", { class: "btn compact", text: "Vignette", onClick: () => this.app.addFxClip("Vignette", { vignette_mode: "soft", vignette_strength: 0.72 }) }),
+          el("button", { class: "btn compact", text: "Grayscale", onClick: () => this.app.addFxClip("Grayscale", { saturation: 0 }) }),
+          el("button", { class: "btn compact", text: "High Contrast", onClick: () => this.app.addFxClip("High Contrast", { contrast: 1.45, saturation: 1.25 }) }),
+          el("button", { class: "btn compact", text: "Invert", onClick: () => this.app.addFxClip("Invert", { invert_cursed: true }) }),
         ]),
       ])
     );
   }
 
+  ensureAudioFxNode(target, kind) {
+    if (!Array.isArray(target.audio_fx)) target.audio_fx = [];
+    let node = target.audio_fx.find((n) => n && n.kind === kind);
+    if (!node) {
+      node = createAudioFxNode(kind, { enabled: false });
+      target.audio_fx.push(node);
+    }
+    return node;
+  }
+
   renderAudioTab() {
-    const am = this.app.project.audio_master;
+    const proj = this.app.project;
+    const am = proj.audio_master;
+    const targetClip = this.app.getActiveAudioOrVideoClip();
+    const targetTrack = proj.tracks.find((t) => t.id === this.app.activeTrackId && t.kind === "audio") || proj.tracks.find((t) => t.kind === "audio");
+    const fxOwner = targetClip || targetTrack || am;
+
+    // 1. 8-Band Parametric EQ Graph (VEGAS Modern Equalizer style)
+    const eqMount = el("div");
+    const eqBands = Array.isArray(fxOwner.eq_bands) && fxOwner.eq_bands.length ? fxOwner.eq_bands : defaultEqBands();
+    const analyser = this.app.preview.audioEngine.getEqAnalyser(targetClip?.id || null);
+    const eqDisp = renderParametricEqUi(eqMount, eqBands, analyser, {
+      enabled: fxOwner.eq_enabled !== false,
+      onLive: (nextBands, enabled) => {
+        fxOwner.eq_bands = nextBands;
+        fxOwner.eq_enabled = enabled;
+      },
+      onCommit: (nextBands, enabled) => {
+        fxOwner.eq_bands = nextBands;
+        fxOwner.eq_enabled = enabled;
+        this.app.commitProject("Edit 8-Band Parametric EQ");
+      },
+    });
+    if (eqDisp) this._rightDisposers.push(eqDisp);
     this.inspBody.appendChild(
-      makeAccordion("Master Output Bus", true, [
+      makeAccordion(`8-Band Parametric EQ (${targetClip ? targetClip.label || "Clip" : targetTrack ? targetTrack.name : "Master"})`, true, [eqMount])
+    );
+
+    // 2. Voice Cleanup (Voice Isolation, Background Noise Removal, 50/60 Hz Hum Removal)
+    const vIso = this.ensureAudioFxNode(fxOwner, "voice_isolation");
+    const nRem = this.ensureAudioFxNode(fxOwner, "noise_removal");
+    const hRem = this.ensureAudioFxNode(fxOwner, "hum_removal");
+    this.inspBody.appendChild(
+      makeAccordion("Voice Cleanup & Restoration", false, [
+        el("label", { class: "toggle-row", "data-tip": "Voice Isolation::Attenuate non-speech game/room ambience (opt-in; high settings may introduce speech artefacts)" }, [
+          el("span", { text: "Voice Isolation" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(vIso.enabled), onChange: (e) => { vIso.enabled = e.target.checked; this.app.commitProject("Toggle Voice Isolation"); } }),
+        ]),
+        vIso.enabled
+          ? this.makeParamRow({ label: "Isolation Amount", tooltip: "Attenuation intensity for background sound", value: (vIso.amount ?? 0.5) * 100, defaultValue: 50, min: 0, max: 100, step: 2, unit: "%", decimals: 0, onLive: (v) => { vIso.amount = v / 100; }, onCommit: () => this.app.commitProject("Adjust Voice Isolation") })
+          : null,
+        el("label", { class: "toggle-row", "data-tip": "Noise Removal::Reduce steady fan, AC, or mic hiss" }, [
+          el("span", { text: "Background Noise Removal" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(nRem.enabled), onChange: (e) => { nRem.enabled = e.target.checked; this.app.commitProject("Toggle Noise Removal"); } }),
+        ]),
+        nRem.enabled
+          ? this.makeParamRow({ label: "Noise Reduction", tooltip: "Steady noise floor attenuation", value: (nRem.amount ?? 0.45) * 100, defaultValue: 45, min: 0, max: 100, step: 2, unit: "%", decimals: 0, onLive: (v) => { nRem.amount = v / 100; }, onCommit: () => this.app.commitProject("Adjust Noise Removal") })
+          : null,
+        el("label", { class: "toggle-row", "data-tip": "Hum Removal::Notch out 50Hz or 60Hz mains electrical hum" }, [
+          el("span", { text: "50 / 60 Hz Hum Removal" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(hRem.enabled), onChange: (e) => { hRem.enabled = e.target.checked; this.app.commitProject("Toggle Hum Removal"); } }),
+        ]),
+        hRem.enabled
+          ? el("div", { class: "seg-group" }, [
+              el("button", { class: "seg-btn" + ((hRem.freq_hz || 60) === 50 ? " active" : ""), text: "50 Hz (EU/JP)", onClick: () => { hRem.freq_hz = 50; this.app.commitProject("Set 50 Hz hum filter"); } }),
+              el("button", { class: "seg-btn" + ((hRem.freq_hz || 60) === 60 ? " active" : ""), text: "60 Hz (US/JP)", onClick: () => { hRem.freq_hz = 60; this.app.commitProject("Set 60 Hz hum filter"); } }),
+            ])
+          : null,
+      ])
+    );
+
+    // 3. Dynamics: Compressor, Noise Gate & True-Peak Limiter
+    const comp = this.ensureAudioFxNode(fxOwner, "compressor");
+    const gate = this.ensureAudioFxNode(fxOwner, "gate");
+    const lim = this.ensureAudioFxNode(fxOwner, "limiter");
+    this.inspBody.appendChild(
+      makeAccordion("Compressor, Noise Gate & Limiter", false, [
+        el("label", { class: "toggle-row", "data-tip": "Dynamics Compressor::Smooth out quiet speech and loud shouts" }, [
+          el("span", { text: "Compressor" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(comp.enabled), onChange: (e) => { comp.enabled = e.target.checked; this.app.commitProject("Toggle Compressor"); } }),
+        ]),
+        ...(comp.enabled
+          ? [
+              this.makeParamRow({ label: "Threshold", value: comp.threshold_db ?? -18, defaultValue: -18, min: -48, max: 0, step: 0.5, unit: "dB", decimals: 1, onLive: (v) => { comp.threshold_db = v; }, onCommit: () => this.app.commitProject("Adjust compressor threshold") }),
+              this.makeParamRow({ label: "Ratio", value: comp.ratio ?? 4, defaultValue: 4, min: 1, max: 20, step: 0.5, unit: ":1", decimals: 1, onLive: (v) => { comp.ratio = v; }, onCommit: () => this.app.commitProject("Adjust compressor ratio") }),
+              this.makeParamRow({ label: "Attack", value: comp.attack_ms ?? 8, defaultValue: 8, min: 1, max: 120, step: 1, unit: "ms", decimals: 0, onLive: (v) => { comp.attack_ms = v; }, onCommit: () => this.app.commitProject("Adjust compressor attack") }),
+              this.makeParamRow({ label: "Release", value: comp.release_ms ?? 140, defaultValue: 140, min: 20, max: 800, step: 10, unit: "ms", decimals: 0, onLive: (v) => { comp.release_ms = v; }, onCommit: () => this.app.commitProject("Adjust compressor release") }),
+              this.makeParamRow({ label: "Makeup Gain", value: comp.makeup_db ?? 2, defaultValue: 2, min: -6, max: 18, step: 0.5, unit: "dB", decimals: 1, onLive: (v) => { comp.makeup_db = v; }, onCommit: () => this.app.commitProject("Adjust makeup gain") }),
+            ]
+          : []),
+        el("label", { class: "toggle-row", "data-tip": "Noise Gate / Expander::Attenuate quiet sections below threshold" }, [
+          el("span", { text: "Noise Gate" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(gate.enabled), onChange: (e) => { gate.enabled = e.target.checked; this.app.commitProject("Toggle Noise Gate"); } }),
+        ]),
+        ...(gate.enabled
+          ? [
+              this.makeParamRow({ label: "Gate Threshold", value: gate.threshold_db ?? -42, defaultValue: -42, min: -72, max: -10, step: 1, unit: "dB", decimals: 0, onLive: (v) => { gate.threshold_db = v; }, onCommit: () => this.app.commitProject("Adjust gate threshold") }),
+              this.makeParamRow({ label: "Gate Range", value: gate.range_db ?? -40, defaultValue: -40, min: -80, max: 0, step: 2, unit: "dB", decimals: 0, onLive: (v) => { gate.range_db = v; }, onCommit: () => this.app.commitProject("Adjust gate range") }),
+            ]
+          : []),
+        el("label", { class: "toggle-row", "data-tip": "True-Peak Limiter::Hard safety ceiling preventing digital clipping" }, [
+          el("span", { text: "True-Peak Limiter" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(lim.enabled), onChange: (e) => { lim.enabled = e.target.checked; this.app.commitProject("Toggle Limiter"); } }),
+        ]),
+        lim.enabled
+          ? this.makeParamRow({ label: "Limiter Ceiling", value: lim.ceiling_db ?? -1, defaultValue: -1, min: -12, max: 0, step: 0.2, unit: "dB", decimals: 1, onLive: (v) => { lim.ceiling_db = v; }, onCommit: () => this.app.commitProject("Adjust limiter ceiling") })
+          : null,
+      ])
+    );
+
+    // 4. Channel Configuration, Pitch & Loudness Analysis (selected clip)
+    if (targetClip) {
+      const chBody = [
+        el("div", { class: "ctrl-row" }, [
+          el("label", { class: "ctrl-label", text: "Channel Configuration" }),
+          el("select", {
+            class: "select-input",
+            "data-tip": "Channel Config::Fix single-sided mics with Left-Only/Right-Only, convert to Mono, or Swap L/R",
+            onChange: (e) => { targetClip.audio_channel_mode = e.target.value; this.app.commitProject("Change audio channels"); },
+          }, [
+            ["stereo", "Stereo (L/R)"],
+            ["mono", "Mono (Sum L+R)"],
+            ["dual_mono", "Dual Mono"],
+            ["left_only", "Left Only → Both"],
+            ["right_only", "Right Only → Both"],
+            ["swap", "Swap Left / Right"],
+          ].map(([v, t]) => el("option", { value: v, text: t, selected: (targetClip.audio_channel_mode || "stereo") === v }))),
+        ]),
+        this.makeParamRow({ label: "Clip Gain", value: targetClip.gain_db ?? 0, defaultValue: 0, min: -24, max: 12, step: 0.5, unit: "dB", decimals: 1, onLive: (v) => { targetClip.gain_db = v; }, onCommit: () => this.app.commitProject("Adjust clip gain") }),
+        this.makeParamRow({ label: "Stereo Pan", value: (targetClip.pan ?? 0) * 100, defaultValue: 0, min: -100, max: 100, step: 2, unit: "%", decimals: 0, onLive: (v) => { targetClip.pan = v / 100; }, onCommit: () => this.app.commitProject("Adjust clip pan") }),
+        this.makeParamRow({ label: "Pitch Shift", value: targetClip.pitch_semitones ?? 0, defaultValue: 0, min: -12, max: 12, step: 0.5, unit: "st", decimals: 1, onLive: (v) => { targetClip.pitch_semitones = v; }, onCommit: () => this.app.commitProject("Adjust clip pitch") }),
+        el("label", { class: "toggle-row", "data-tip": "Preserve Pitch::Keep natural voice pitch when time-stretching clip speed" }, [
+          el("span", { text: "Preserve Pitch on Retime" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: targetClip.preserve_pitch !== false, onChange: (e) => { targetClip.preserve_pitch = e.target.checked; this.app.commitProject("Toggle preserve pitch"); } }),
+        ]),
+        el("label", { class: "toggle-row", "data-tip": "Invert Phase::Flip polarity 180° to resolve multi-mic phase cancellation" }, [
+          el("span", { text: "Invert Phase (180°)" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(targetClip.invert_phase), onChange: (e) => { targetClip.invert_phase = e.target.checked; this.app.commitProject("Toggle invert phase"); } }),
+        ]),
+        el("div", { class: "action-strip" }, [
+          el("button", {
+            class: "btn compact",
+            text: "Analyze Peak / LUFS",
+            "data-tip": "Analyze Audio::Measure clip peak dB and integrated LUFS via FFmpeg ebur128",
+            onClick: () => this.app.analyzeClipAudio(targetClip),
+          }),
+          el("button", {
+            class: "btn compact",
+            text: "Expand Audio (J/L)",
+            "data-tip": "Detach / Expand Audio::Split embedded video audio onto its own linked audio track for J/L cuts",
+            onClick: () => this.app.expandClipAudio(targetClip),
+          }),
+        ]),
+      ];
+      this.inspBody.appendChild(makeAccordion("Channel Config, Pitch & Analysis", false, chBody));
+    }
+
+    // 5. Creative Audio FX (Reverb, Delay/Echo, Distortion, Bitcrusher)
+    const rev = this.ensureAudioFxNode(fxOwner, "reverb");
+    const dly = this.ensureAudioFxNode(fxOwner, "delay");
+    const dst = this.ensureAudioFxNode(fxOwner, "distortion");
+    const bit = this.ensureAudioFxNode(fxOwner, "bitcrusher");
+    this.inspBody.appendChild(
+      makeAccordion("Creative Audio FX", false, [
+        el("label", { class: "toggle-row" }, [
+          el("span", { text: "Reverb (Room / Hall)" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(rev.enabled), onChange: (e) => { rev.enabled = e.target.checked; this.app.commitProject("Toggle Reverb"); } }),
+        ]),
+        ...(rev.enabled
+          ? [
+              this.makeParamRow({ label: "Reverb Mix", value: (rev.wet ?? 0.25) * 100, defaultValue: 25, min: 0, max: 100, step: 2, unit: "%", decimals: 0, onLive: (v) => { rev.wet = v / 100; }, onCommit: () => this.app.commitProject("Adjust reverb mix") }),
+              this.makeParamRow({ label: "Decay", value: rev.decay_s ?? 1.6, defaultValue: 1.6, min: 0.2, max: 5.5, step: 0.1, unit: "s", decimals: 1, onLive: (v) => { rev.decay_s = v; }, onCommit: () => this.app.commitProject("Adjust reverb decay") }),
+            ]
+          : []),
+        el("label", { class: "toggle-row" }, [
+          el("span", { text: "Delay / Echo" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(dly.enabled), onChange: (e) => { dly.enabled = e.target.checked; this.app.commitProject("Toggle Delay"); } }),
+        ]),
+        ...(dly.enabled
+          ? [
+              this.makeParamRow({ label: "Delay Time", value: dly.delay_ms ?? 280, defaultValue: 280, min: 20, max: 1500, step: 10, unit: "ms", decimals: 0, onLive: (v) => { dly.delay_ms = v; }, onCommit: () => this.app.commitProject("Adjust delay time") }),
+              this.makeParamRow({ label: "Feedback", value: (dly.feedback ?? 0.35) * 100, defaultValue: 35, min: 0, max: 85, step: 2, unit: "%", decimals: 0, onLive: (v) => { dly.feedback = v / 100; }, onCommit: () => this.app.commitProject("Adjust delay feedback") }),
+              this.makeParamRow({ label: "Delay Mix", value: (dly.wet ?? 0.28) * 100, defaultValue: 28, min: 0, max: 100, step: 2, unit: "%", decimals: 0, onLive: (v) => { dly.wet = v / 100; }, onCommit: () => this.app.commitProject("Adjust delay mix") }),
+            ]
+          : []),
+        el("label", { class: "toggle-row" }, [
+          el("span", { text: "Distortion (Limiter-Safe)" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(dst.enabled), onChange: (e) => { dst.enabled = e.target.checked; this.app.commitProject("Toggle Distortion"); } }),
+        ]),
+        dst.enabled
+          ? this.makeParamRow({ label: "Drive", value: dst.drive ?? 18, defaultValue: 18, min: 1, max: 60, step: 1, unit: "", decimals: 0, onLive: (v) => { dst.drive = v; }, onCommit: () => this.app.commitProject("Adjust distortion drive") })
+          : null,
+        el("label", { class: "toggle-row" }, [
+          el("span", { text: "Bitcrusher (Lo-Fi)" }),
+          el("input", { type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(bit.enabled), onChange: (e) => { bit.enabled = e.target.checked; this.app.commitProject("Toggle Bitcrusher"); } }),
+        ]),
+        bit.enabled
+          ? this.makeParamRow({ label: "Bit Depth", value: bit.bits ?? 8, defaultValue: 8, min: 3, max: 16, step: 1, unit: "bit", decimals: 0, onLive: (v) => { bit.bits = v; }, onCommit: () => this.app.commitProject("Adjust bit depth") })
+          : null,
+      ])
+    );
+
+    // 6. Audio Buses, Sidechain Auto-Ducking & Role Stems
+    if (!Array.isArray(proj.audio_buses) || proj.audio_buses.length === 0) {
+      proj.audio_buses = [
+        { id: "dialogue", name: "Dialogue", role: "dialogue", gain_db: 0, pan: 0, muted: false, solo: false },
+        { id: "music", name: "Music", role: "music", gain_db: 0, pan: 0, muted: false, solo: false, sidechain_source_bus_id: "dialogue", duck_threshold_db: -28, duck_amount_db: -12, duck_attack_ms: 25, duck_release_ms: 260 },
+        { id: "game", name: "Game", role: "game", gain_db: 0, pan: 0, muted: false, solo: false },
+        { id: "sfx", name: "SFX", role: "sfx", gain_db: 0, pan: 0, muted: false, solo: false },
+      ];
+    }
+    const busRows = [];
+    for (const bus of proj.audio_buses) {
+      busRows.push(
+        this.makeParamRow({
+          label: `${bus.name} Bus`,
+          tooltip: `Submix bus gain for all tracks routed to ${bus.name}`,
+          value: bus.gain_db ?? 0, defaultValue: 0, min: -24, max: 12, step: 0.5, unit: "dB", decimals: 1,
+          onLive: (v) => { bus.gain_db = v; },
+          onCommit: () => this.app.commitProject(`Adjust ${bus.name} bus gain`),
+        })
+      );
+      if (bus.id === "music" || bus.id === "game") {
+        const duckOn = Boolean(bus.sidechain_source_bus_id);
+        busRows.push(
+          el("label", { class: "toggle-row", "data-tip": `Sidechain Duck ${bus.name}::Automatically duck ${bus.name} beneath Dialogue bus` }, [
+            el("span", { text: `Sidechain Duck ${bus.name} (Dialogue)` }),
+            el("input", {
+              type: "checkbox", class: "switch-input", role: "switch", checked: duckOn,
+              onChange: (e) => {
+                bus.sidechain_source_bus_id = e.target.checked ? "dialogue" : "";
+                this.app.commitProject(`Toggle ${bus.name} sidechain ducking`);
+              },
+            }),
+          ])
+        );
+      }
+    }
+    busRows.push(
+      el("button", {
+        class: "btn compact",
+        text: "Export Role WAV Stems…",
+        "data-tip": "Export Stems::Open Batch Export / Render with Role WAV Stems enabled",
+        onClick: () => openRegionsAndBatchExportDialog(this.app, { initialTab: "queue" }),
+      })
+    );
+    this.inspBody.appendChild(makeAccordion("Audio Buses & Role Stems", false, busRows));
+
+    // 7. Master Output Bus & Track Routing
+    this.inspBody.appendChild(
+      makeAccordion("Master Output Bus", false, [
         this.makeParamRow({
           label: "Master Volume", tooltip: "Global preview & master gain (0% to 150%)", value: (am.master_volume ?? 1) * 100, defaultValue: 100, min: 0, max: 150, step: 5, unit: "%", decimals: 0,
           onLive: (v) => { am.master_volume = v / 100; this.app.setVolume(v / 100); },
@@ -1027,32 +1786,30 @@ export class InspectorView {
         ]),
       ])
     );
-
-    // Per-track mixer
-    const audioTracks = this.app.project.tracks.filter((t) => t.kind === "audio");
-    if (audioTracks.length) {
-      const rows = [];
-      for (const tr of audioTracks) {
-        rows.push(
-          this.makeParamRow({
-            label: tr.name, tooltip: `Track gain offset in decibels for ${tr.name}`, value: tr.gain_db ?? 0, defaultValue: 0, min: -24, max: 12, step: 0.5, unit: "dB", decimals: 1,
-            onLive: (v) => { tr.gain_db = v; },
-            onCommit: () => this.app.commitProject(`Set ${tr.name} gain`),
-          }),
-          el("label", { class: "toggle-row", "data-tip": "Auto-Duck::Automatically lowers music/SFX volume when dialogue is playing" }, [
-            el("span", { text: `${tr.name} Auto-Duck` }),
-            el("input", {
-              type: "checkbox", class: "switch-input", role: "switch", checked: Boolean(tr.auto_duck),
-              onChange: (e) => { tr.auto_duck = e.target.checked; this.app.commitProject(`Toggle auto-duck: ${tr.name}`); },
-            }),
-          ])
-        );
-      }
-      this.inspBody.appendChild(makeAccordion("Audio Track Mixer", true, rows));
-    }
   }
 
   renderLogTab() {
+    // 1. Version Snapshots & Crash Recovery
+    this.inspBody.appendChild(
+      makeAccordion("Versions & Crash Recovery", true, [
+        el("div", { class: "action-strip" }, [
+          el("button", {
+            class: "btn compact primary",
+            text: "Save Version",
+            "data-tip": "Save Version Snapshot|Ctrl+Alt+S|Create a named editorial recovery checkpoint",
+            onClick: () => saveVersionSnapshot(this.app),
+          }),
+          el("button", {
+            class: "btn compact",
+            text: "Recovery Snapshots…",
+            "data-tip": "Recovery & Versions::Inspect and restore rolling autosave or manual version snapshots",
+            onClick: () => openRecoveryAndVersionsDialog(this.app),
+          }),
+        ]),
+      ])
+    );
+
+    // 2. Undo History
     const undoList = this.app.undoItems || [];
     this.inspBody.appendChild(
       makeAccordion(
@@ -1077,6 +1834,7 @@ export class InspectorView {
       )
     );
 
+    // 3. Activity Log
     const logs = [...(this.app.activityLog || [])].reverse();
     this.inspBody.appendChild(
       makeAccordion(
@@ -1109,3 +1867,5 @@ export class InspectorView {
     );
   }
 }
+
+export { FADE_CURVES, detectOverlaps };

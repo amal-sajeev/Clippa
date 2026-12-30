@@ -311,7 +311,7 @@ pub struct CurvePoint {
     pub y: f64 = 0.0
 }
 
-/// Luma + RGB tone curves config.
+/// Luma + RGB + Hue/Saturation tone curves config.
 @derive(std.Json, Eq, Show)
 pub struct ColorCurvesConfig {
     pub enabled: bool = false
@@ -319,6 +319,9 @@ pub struct ColorCurvesConfig {
     pub red: Vec<CurvePoint> = []
     pub green: Vec<CurvePoint> = []
     pub blue: Vec<CurvePoint> = []
+    pub hue_vs_hue: Vec<CurvePoint> = []
+    pub hue_vs_sat: Vec<CurvePoint> = []
+    pub hue_vs_luma: Vec<CurvePoint> = []
 }
 
 /// Vertex / Bezier control point for polygon masks (normalized 0..1).
@@ -408,6 +411,32 @@ pub struct SourceRange {
     pub tags: Vec<str> = []
 }
 
+/// Source-relative local visual index entry for Visual Search (Section 9E).
+@derive(std.Json, Eq, Show)
+pub struct VisualTag {
+    pub time_ms: i64 = 0
+    pub tags: Vec<str> = []
+    pub luma: f64 = 0.5
+    pub sat: f64 = 0.5
+    pub dominant_hex: str = "#808080"
+    pub dominant_color: str = "neutral"
+    pub motion: f64 = 0.0
+    pub notes: str = ""
+}
+
+/// Independent per-channel audio component config (Left / Right) for component-level EQ & cleanup.
+@derive(std.Json, Eq, Show)
+pub struct AudioComponentConfig {
+    pub channel: str = "left"
+    pub enabled: bool = true
+    pub gain_db: f64 = 0.0
+    pub eq_enabled: bool = false
+    pub eq_bands: Vec<EqBand> = []
+    pub voice_isolation: f64 = 0.0
+    pub noise_removal: f64 = 0.0
+    pub hum_removal: f64 = 0.0
+}
+
 /// Source-relative searchable transcript word/chunk on a `MediaAsset`.
 @derive(std.Json, Eq, Show)
 pub struct TranscriptWord {
@@ -477,9 +506,11 @@ pub struct Track {
     pub height_px: u32 = 0u32
     pub volume_points: Vec<EnvelopePoint> = []
     pub pan_points: Vec<EnvelopePoint> = []
+    pub opacity_points: Vec<EnvelopePoint> = []
     pub eq_enabled: bool = false
     pub eq_bands: Vec<EqBand> = []
     pub audio_fx: Vec<AudioFxNode> = []
+    pub audio_components: Vec<AudioComponentConfig> = []
     pub fx_chain: Vec<VideoFxNode> = []
     pub opacity: f64 = 1.0
 }
@@ -510,6 +541,7 @@ pub struct MediaAsset {
     pub bpm: f64 = 0.0
     pub peak_db: f64 = 0.0
     pub lufs: f64 = -14.0
+    pub visual_tags: Vec<VisualTag> = []
 }
 
 /// NLE clip on a Video, Overlay/PiP/Avatar, Adjustment FX, Compound, or Audio/SFX track.
@@ -588,9 +620,11 @@ pub struct TimelineClip {
     pub pan: f64 = 0.0
     pub volume_points: Vec<EnvelopePoint> = []
     pub pan_points: Vec<EnvelopePoint> = []
+    pub opacity_points: Vec<EnvelopePoint> = []
     pub eq_enabled: bool = false
     pub eq_bands: Vec<EqBand> = []
     pub audio_fx: Vec<AudioFxNode> = []
+    pub audio_components: Vec<AudioComponentConfig> = []
     pub fx_chain: Vec<VideoFxNode> = []
     pub color_wheels: ColorWheelsConfig = ColorWheelsConfig {}
     pub color_curves: ColorCurvesConfig = ColorCurvesConfig {}
@@ -765,7 +799,7 @@ pub struct ProjectPrefs {
     pub auto_ripple: bool = false
     pub ripple_scope: str = "affected_tracks"
     pub quantize_frames: bool = true
-    pub cut_to_overlap_ms: i64 = 1000
+    pub cut_to_overlap_ms: i64 = 500
     pub cut_to_overlap_align: str = "center"
     pub spacebar_play_stop: bool = false
     pub keymap_profile: str = "vegas_familiar"
@@ -774,6 +808,8 @@ pub struct ProjectPrefs {
     pub lock_envelopes: bool = true
     pub focus_role: str = ""
     pub disabled_roles: Vec<str> = []
+    pub role_order: Vec<str> = []
+    pub show_audio_lanes: bool = true
     pub beat_snap: bool = false
 }
 

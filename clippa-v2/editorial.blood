@@ -1389,7 +1389,19 @@ pub fn post_edit_ripple_close_gap(
     -gap
 }
 
-/// Multi-select batch move / nudge preserving relative offsets, group/anchor sync, and optional quantization.
+/// Shifts envelope points by `offset_ms` (used when `lock_envelopes == false` to anchor automation to timeline time).
+priv fn shift_envelope_points(pts: [EnvelopePoint], offset_ms: i64) -> Vec<EnvelopePoint> {
+    let out: Vec<EnvelopePoint> = []
+    for p in pts {
+        let nt = p.time_ms + offset_ms
+        if nt >= 0 {
+            out.push(EnvelopePoint { time_ms: nt, value: p.value, curve: p.curve.clone() })
+        }
+    }
+    out
+}
+
+/// Multi-select batch move / nudge preserving relative offsets, group/anchor sync, lock_envelopes, and optional quantization.
 priv fn batch_move_events(
     mut proj: ProjectData,
     clip_ids: [str],
@@ -1407,10 +1419,33 @@ priv fn batch_move_events(
         if find_clip_index(proj, cid) is .Some(i) {
             if proj.clips[i].locked || is_track_locked(proj, proj.clips[i].track_id) { continue }
             let is_aud = track_is_audio_kind(proj, proj.clips[i].track_id)
-            let dur = std.num.max(80, proj.clips[i].end_ms - proj.clips[i].start_ms)
-            let ns = quantize_time_ms(proj.clips[i].start_ms + delta_ms, fps, quantize, is_aud)
+            let old_start = proj.clips[i].start_ms
+            let dur = std.num.max(80, proj.clips[i].end_ms - old_start)
+            let ns = quantize_time_ms(old_start + delta_ms, fps, quantize, is_aud)
+            let actual_delta = ns - old_start
             proj.clips[i].start_ms = ns
             proj.clips[i].end_ms = ns + dur
+            // When Lock Envelopes to Events is OFF, counter-shift clip-local envelopes so they remain fixed in timeline time
+            if actual_delta != 0 && (!proj.prefs.lock_envelopes || !proj.clips[i].lock_envelopes) {
+                let cshift = -actual_delta
+                if !proj.clips[i].volume_points.is_empty() {
+                    proj.clips[i].volume_points = shift_envelope_points(proj.clips[i].volume_points.view_of(), cshift)
+                }
+                if !proj.clips[i].pan_points.is_empty() {
+                    proj.clips[i].pan_points = shift_envelope_points(proj.clips[i].pan_points.view_of(), cshift)
+                }
+                if !proj.clips[i].opacity_points.is_empty() {
+                    proj.clips[i].opacity_points = shift_envelope_points(proj.clips[i].opacity_points.view_of(), cshift)
+                }
+                if !proj.clips[i].velocity_points.is_empty() {
+                    proj.clips[i].velocity_points = shift_envelope_points(proj.clips[i].velocity_points.view_of(), cshift)
+                }
+                for fi in 0..proj.clips[i].fx_chain.len() {
+                    if !proj.clips[i].fx_chain[fi].keyframes.is_empty() {
+                        proj.clips[i].fx_chain[fi].keyframes = shift_envelope_points(proj.clips[i].fx_chain[fi].keyframes.view_of(), cshift)
+                    }
+                }
+            }
             if target_track_id is .Some(tt) && !tt.is_empty() && clip_ids.len() == 1u64 {
                 proj.clips[i].track_id = tt.clone()
             }
@@ -3058,5 +3093,90 @@ pub fn audition_finalize(mut proj: ProjectData, clip_id: str) -> bool {
     let .Some(i) = find_clip_index(proj, clip_id) else { return false }
     proj.clips[i].audition_takes.clear()
     proj.clips[i].active_take = 0u32
+    true
+}
+
+/// Section 9B Event Switch: Trim Events to Include All Frames.
+/// Resizes `clip.end_ms` so all remaining source frames from `source_in_ms` to `asset.duration_ms`
+/// are exposed under the clip's constant speed, speed segments, or velocity envelope.
+pub fn trim_clip_to_all_frames(mut proj: ProjectData, clip_id: str) -> bool {
+    let .Some(i) = find_clip_index(proj, clip_id) else { return false }
+    let cl = proj.clips[i].clone()
+    if cl.locked || is_track_locked(proj, cl.track_id) { return false }
+    let .Some(aid) = cl.asset_id else { return false }
+    let .Some(ai) = find_asset_index(proj, aid) else { return false }
+    let asset_dur = proj.assets[ai].duration_ms
+    if asset_dur <= 120 { return false }
+
+    let rem_src = std.num.max(120, asset_dur - cl.source_in_ms)
+    let target_dur: i64 = rem_src
+    if cl.speed_segments.is_empty() && cl.velocity_points.is_empty() {
+        let rate = std.f64.max(0.05, cl.speed_rate.abs())
+        target_dur = std.num.max(120, (rem_src.to_f64() / rate).to_i64())
+    } else {
+        // Monotonic search over variable speed map up to 16x remaining source
+        let lo: i64 = 120
+        let hi: i64 = std.num.min(36000000, rem_src * 16)
+        let iter: u32 = 0u32
+        while iter < 24u32 && hi - lo > 10 {
+            let mid = (lo + hi) / 2
+            let s_at = eval_clip_source_time(cl, mid, asset_dur)
+            if s_at >= asset_dur - 15 {
+                hi = mid
+            } else {
+                lo = mid
+            }
+            iter += 1u32
+        }
+        target_dur = std.num.max(120, hi)
+    }
+
+    proj.clips[i].end_ms = cl.start_ms + target_dur
+    recalc_project_duration(mut proj)
+    sort_clips(mut proj)
+    true
+}
+
+/// Section 6 VEGAS Smart Split (`Alt+S`): splits across a selected range `[in_ms, out_ms]`,
+/// deletes the inner portion, and ripples downstream cleanly.
+pub fn smart_split_range(mut proj: ProjectData, mut seq: u64, in_ms: i64, out_ms: i64, clip_ids: [str]) -> bool {
+    if out_ms <= in_ms + 40 { return false }
+    let removed = out_ms - in_ms
+    let next_clips: Vec<TimelineClip> = []
+    let affected_tracks: Vec<str> = []
+    let changed = false
+
+    for cl in proj.clips {
+        let in_scope = clip_ids.len() == 0u64 || str_slice_contains(clip_ids, cl.id)
+        if !in_scope || cl.locked || is_track_locked(proj, cl.track_id) || cl.end_ms <= in_ms || cl.start_ms >= out_ms {
+            next_clips.push(cl.clone())
+            continue
+        }
+        changed = true
+        if !str_slice_contains(affected_tracks.view_of(), cl.track_id) {
+            affected_tracks.push(cl.track_id.clone())
+        }
+        // Keep left portion before `in_ms`
+        if cl.start_ms < in_ms - 40 {
+            let left = cl.clone()
+            left.end_ms = in_ms
+            next_clips.push(move left)
+        }
+        // Keep right portion after `out_ms` (preserving source offset)
+        if cl.end_ms > out_ms + 40 {
+            let right = cl.clone()
+            right.id = next_uid("clp", mut seq)
+            let trim_delta = out_ms - cl.start_ms
+            let rate = std.f64.max(0.05, cl.speed_rate.abs())
+            right.source_in_ms = std.num.max(0, cl.source_in_ms + (trim_delta.to_f64() * rate).to_i64())
+            right.start_ms = out_ms
+            next_clips.push(move right)
+        }
+    }
+
+    if !changed { return false }
+    proj.clips = move next_clips
+    let _ = apply_ripple(mut proj, out_ms, -removed, affected_tracks.view_of(), proj.prefs.ripple_scope)
+    recalc_project_duration(mut proj)
     true
 }

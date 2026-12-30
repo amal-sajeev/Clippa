@@ -1208,6 +1208,9 @@ pub fn handle_api_request(
             ok = !macro_add_pip_clip(mut s.project, mut s.seq, req.asset_id, "pip_tr", req.at_ms, req.dur_ms).is_empty()
         } else if req.action == "add_collab_avatar" {
             ok = !macro_add_collab_avatar(mut s.project, mut s.seq, req.asset_id, .None, req.at_ms, req.dur_ms).is_empty()
+        } else if req.action == "smart_split" {
+            let scope_ids: Vec<str> = if !req.clip_id.is_empty() { [req.clip_id.clone()] } else { [] }
+            ok = smart_split_range(mut s.project, mut s.seq, req.at_ms, req.at_ms + req.dur_ms, scope_ids.view_of())
         }
         if !ok { let _ = s.history.undo(mut s.project) }
         reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: req.action, state: build_state_payload(s) }))
@@ -1392,6 +1395,8 @@ pub fn handle_api_request(
                 s.project.clips[i].velocity_points = req.velocity_points
                 ok = true
             }
+        } else if req.op == "trim_to_all_frames" {
+            ok = trim_clip_to_all_frames(mut s.project, req.clip_id)
         }
         if !ok { let _ = s.history.undo(mut s.project) } else { push_log(mut s, "info", "Retime", req.op, req.at_ms) }
         reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: req.op, state: build_state_payload(s) }))
@@ -1746,6 +1751,69 @@ pub fn handle_api_request(
             let n = expand_multicam_group(mut s.project, mut s.seq, req.group_id)
             ok = n > 0u64
             msg = "Expanded ${n} angles"
+        } else if req.op == "sync_audio" {
+            // Native audio-waveform peak cross-correlation across multicam angles
+            let gi_opt: Option<u64> = .None
+            for gi in 0..s.project.multicam_groups.len() {
+                if s.project.multicam_groups[gi].id == req.group_id { gi_opt = .Some(gi); break }
+            }
+            if gi_opt is .Some(gi) && s.project.multicam_groups[gi].angles.len() >= 2u64 {
+                let win_ms: i64 = 60000
+                let buckets: u64 = 1200u64
+                let step_ms: f64 = win_ms.to_f64() / buckets.to_f64()
+                let ref_peaks: Vec<u8> = []
+                let ref_aid = s.project.multicam_groups[gi].angles[0].asset_id.clone()
+                if find_asset_index(s.project, ref_aid) is .Some(rai) {
+                    let rp = std.bytes.of_str(s.project.assets[rai].path)
+                    for _ in 0..buckets { ref_peaks.push(0u8) }
+                    let _ = ClippaNative.extract_waveform_window(rp.view_of(), rp.len(), 0, win_ms, mut ref_peaks.slice_mut(0u64, buckets), buckets)
+                }
+                s.project.multicam_groups[gi].angles[0].sync_offset_ms = 0
+                let synced: u64 = 1u64
+                for ai in 1..s.project.multicam_groups[gi].angles.len() {
+                    let aid = s.project.multicam_groups[gi].angles[ai].asset_id.clone()
+                    if find_asset_index(s.project, aid) is .Some(idx) {
+                        let ap = std.bytes.of_str(s.project.assets[idx].path)
+                        let cand: Vec<u8> = []
+                        for _ in 0..buckets { cand.push(0u8) }
+                        let got = ClippaNative.extract_waveform_window(ap.view_of(), ap.len(), 0, win_ms, mut cand.slice_mut(0u64, buckets), buckets)
+                        if got > 0u32 && !ref_peaks.is_empty() {
+                            let best_lag: i64 = 0
+                            let best_score: f64 = -1.0
+                            let max_lag: i64 = 300
+                            let lag: i64 = -max_lag
+                            while lag <= max_lag {
+                                let acc: f64 = 0.0
+                                let cnt: i64 = 0
+                                let bi: i64 = 0
+                                let bn = buckets.to_i64()
+                                while bi < bn {
+                                    let ci = bi + lag
+                                    if ci >= 0 && ci < bn {
+                                        acc = acc + ref_peaks[bi.to_u64()].to_f64() * cand[ci.to_u64()].to_f64()
+                                        cnt += 1
+                                    }
+                                    bi += 1
+                                }
+                                if cnt > 50 {
+                                    let norm = acc / cnt.to_f64()
+                                    if norm > best_score {
+                                        best_score = norm
+                                        best_lag = lag
+                                    }
+                                }
+                                lag += 1
+                            }
+                            let off_ms = (best_lag.to_f64() * step_ms).to_i64()
+                            s.project.multicam_groups[gi].angles[ai].sync_offset_ms = off_ms
+                            s.project.assets[idx].sync_offset_ms = off_ms
+                            synced += 1u64
+                        }
+                    }
+                }
+                ok = synced >= 2u64
+                msg = "Audio-synced ${synced} multicam angles"
+            }
         }
         if !ok { let _ = s.history.undo(mut s.project) }
         reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: ok, message: move msg, state: build_state_payload(s) }))

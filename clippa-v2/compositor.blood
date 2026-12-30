@@ -659,6 +659,10 @@ priv fn compute_layer_draw_spec_with_dur(
     let dst_w: f32 = out_w
     let dst_h: f32 = out_h
     let eff_opacity = clip.opacity.to_f32()
+    if clip.opacity_points.len() > 0u64 {
+        let env_op = std.f64.clamp(eval_envelope(clip.opacity_points.view_of(), elapsed, 1.0), 0.0, 1.0)
+        eff_opacity = eff_opacity * env_op.to_f32()
+    }
 
     let cl = clip.crop_l.to_f32()
     let cr = clip.crop_r.to_f32()
@@ -1029,6 +1033,10 @@ pub struct LayerFxPayload {
     pub lut_strength: f64 = 1.0
     pub mask: ClipMaskConfig = ClipMaskConfig {}
     pub corner_pin: CornerPinConfig = CornerPinConfig {}
+    pub resample_mode: str = "off"
+    pub next_source_time_ms: i64 = -1
+    pub blend_alpha: f64 = 0.0
+    pub motion_blur_shutter: f64 = 0.0
 }
 
 /// JSON payload passed as `transition_json` to `clippa_native_draw_transition_layer`.
@@ -1152,6 +1160,7 @@ pub struct EvalAudioInstance {
     pub eq_enabled: bool = false
     pub eq_bands: Vec<EqBand> = []
     pub audio_fx: Vec<AudioFxNode> = []
+    pub audio_components: Vec<AudioComponentConfig> = []
 }
 
 /// Complete unified deterministic frame & mix evaluation contract (`GET /api/eval/frame`).
@@ -1196,6 +1205,7 @@ pub struct AudioMixClip {
     pub eq_enabled: bool = false
     pub eq_bands: Vec<EqBand> = []
     pub audio_fx: Vec<AudioFxNode> = []
+    pub audio_components: Vec<AudioComponentConfig> = []
 }
 
 /// Full multi-track audio mix graph JSON passed to `clippa_native_export_begin_mix`.
@@ -1262,17 +1272,80 @@ priv fn clip_has_advanced_fx(cl: TimelineClip, track_fx: [VideoFxNode]) -> bool 
     if cl.lut_path is .Some(lp) && !lp.is_empty() && cl.lut_strength > 0.001 { return true }
     if cl.mask.enabled { return true }
     if cl.corner_pin.enabled { return true }
+    if cl.motion_blur_shutter > 1.0 { return true }
+    if cl.resample_mode == "frame_blend" || cl.resample_mode == "optical_flow" { return true }
     false
 }
 
-priv fn build_layer_fx_payload(cl: TimelineClip, track_fx: [VideoFxNode]) -> LayerFxPayload {
+priv fn eval_fx_node_at(node: VideoFxNode, local_ms: i64) -> VideoFxNode {
+    if node.keyframes.is_empty() { return node.clone() }
+    let out = node.clone()
+    let val = eval_envelope(node.keyframes.view_of(), local_ms, node.amount)
+    out.amount = std.f64.clamp(val, 0.0, 4.0)
+    if out.kind == "gaussian_blur" || out.kind == "radial_blur" || out.kind == "motion_blur" || out.kind == "directional_blur" {
+        out.radius = std.f64.clamp(node.radius * std.f64.clamp(val, 0.0, 4.0), 0.0, 96.0)
+    }
+    out
+}
+
+priv fn build_layer_fx_payload(
+    cl: TimelineClip,
+    track_fx: [VideoFxNode],
+    local_ms: i64,
+    src_ms: i64,
+    fps: f64,
+    asset_dur: i64,
+    motion_dx: f64,
+    motion_dy: f64,
+) -> LayerFxPayload {
     let combined_fx: Vec<VideoFxNode> = []
     for n in cl.fx_chain {
-        if n.enabled { combined_fx.push(n.clone()) }
+        if n.enabled { combined_fx.push(eval_fx_node_at(n, local_ms)) }
     }
     for n in track_fx {
-        if n.enabled { combined_fx.push(n.clone()) }
+        if n.enabled { combined_fx.push(eval_fx_node_at(n, local_ms)) }
     }
+
+    // Transform Motion Blur (Sections 4F & 9K): synthesize directional blur proportional to shutter angle & velocity
+    if cl.motion_blur_shutter > 1.0 {
+        let speed = std.f64.sqrt(motion_dx * motion_dx + motion_dy * motion_dy)
+        if speed > 1.2 {
+            let blur_radius = std.f64.clamp(speed * (cl.motion_blur_shutter / 360.0), 1.0, 48.0)
+            let ang = std.f64.atan2(motion_dy, motion_dx) * 57.29577951308232
+            combined_fx.push(VideoFxNode {
+                id: "_auto_motion_blur"
+                kind: "motion_blur"
+                enabled: true
+                amount: 1.0
+                radius: blur_radius
+                angle_deg: ang
+            })
+        }
+    }
+
+    // Slow-Motion Frame Synthesis (Section 4B): Frame Blend / Optical Flow sub-frame weights
+    let next_src: i64 = -1
+    let blend_a: f64 = 0.0
+    if cl.resample_mode == "frame_blend" || cl.resample_mode == "optical_flow" {
+        let frame_step_ms = std.f64.max(8.0, 1000.0 / std.f64.max(1.0, fps))
+        let src_next = eval_clip_source_time(cl, local_ms + frame_step_ms.to_i64(), asset_dur)
+        let d_src = (src_next - src_ms).abs().to_f64()
+        if d_src > 0.1 && d_src < frame_step_ms * 0.98 {
+            let frame_idx_f = src_ms.to_f64() / frame_step_ms
+            let base_idx = std.f64.floor(frame_idx_f)
+            let frac = std.f64.clamp(frame_idx_f - base_idx, 0.0, 1.0)
+            if frac > 0.02 && frac < 0.98 {
+                let step_i = frame_step_ms.to_i64()
+                next_src = if src_next >= src_ms {
+                    std.num.min(if asset_dur > 0 { asset_dur } else { src_ms + step_i }, src_ms + step_i)
+                } else {
+                    std.num.max(0, src_ms - step_i)
+                }
+                blend_a = frac
+            }
+        }
+    }
+
     LayerFxPayload {
         fx_chain: move combined_fx
         color_wheels: cl.color_wheels
@@ -1281,6 +1354,10 @@ priv fn build_layer_fx_payload(cl: TimelineClip, track_fx: [VideoFxNode]) -> Lay
         lut_strength: cl.lut_strength
         mask: cl.mask.clone()
         corner_pin: cl.corner_pin
+        resample_mode: cl.resample_mode.clone()
+        next_source_time_ms: next_src
+        blend_alpha: blend_a
+        motion_blur_shutter: cl.motion_blur_shutter
     }
 }
 
@@ -1423,8 +1500,18 @@ priv fn eval_single_visual_clip(
     spec.opacity = std.f32.clamp(spec.opacity * h_op, 0.0, 1.0)
 
     let tr_fx: Vec<VideoFxNode> = if find_track_by_id(proj, cl.track_id) is .Some(tr) { tr.fx_chain } else { [] }
+    let motion_dx: f64 = 0.0
+    let motion_dy: f64 = 0.0
+    if cl.motion_blur_shutter > 1.0 {
+        let dt_ms: i64 = std.num.max(8, (1000.0 / std.f64.max(1.0, proj.canvas_fps)).to_i64())
+        let prev_spec = compute_layer_draw_spec_with_dur(cl, wf, hf, std.num.max(cl.start_ms, now_ms - dt_ms), speech, asset_dur, in_overlap)
+        let (prev_m, _po, _pv) = resolve_track_hierarchy_motion(proj, cl.track_id, std.num.max(cl.start_ms, now_ms - dt_ms))
+        apply_track_motion_to_layer(mut prev_spec, prev_m, wf, hf)
+        motion_dx = (spec.dst_x - prev_spec.dst_x).to_f64() + ((spec.crop_l - prev_spec.crop_l) * wf).to_f64()
+        motion_dy = (spec.dst_y - prev_spec.dst_y).to_f64() + ((spec.crop_t - prev_spec.crop_t) * hf).to_f64()
+    }
     let has_adv = clip_has_advanced_fx(cl, tr_fx.view_of())
-    let fx_payload = build_layer_fx_payload(cl, tr_fx.view_of())
+    let fx_payload = build_layer_fx_payload(cl, tr_fx.view_of(), now_ms - cl.start_ms, spec.source_time_ms, proj.canvas_fps, asset_dur, motion_dx, motion_dy)
     let z = track_order_index(proj, cl.track_id)
     .Some(spec_to_eval_layer(cl, tr_kind, aid, path, is_img, z, spec, fx_payload, has_adv, now_ms, in_overlap))
 }
@@ -1789,6 +1876,7 @@ priv fn evaluate_project_frame_depth(
             eq_enabled: cl.eq_enabled
             eq_bands: cl.eq_bands.clone()
             audio_fx: cl.audio_fx.clone()
+            audio_components: cl.audio_components.clone()
         })
     }
 
@@ -1919,6 +2007,7 @@ priv fn collect_mix_clips_recursive(
             eq_enabled: merged_eq_enabled
             eq_bands: move merged_eq
             audio_fx: move merged_fx
+            audio_components: cl.audio_components.clone()
         })
     }
 }

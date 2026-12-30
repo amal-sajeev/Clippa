@@ -1516,10 +1516,14 @@ struct ParsedColorWheels {
 struct ParsedColorCurves {
     bool enabled = false;
     bool has_luma = false, has_r = false, has_g = false, has_b = false;
+    bool has_hue_hue = false, has_hue_sat = false, has_hue_luma = false;
     float lut_luma[256];
     float lut_r[256];
     float lut_g[256];
     float lut_b[256];
+    float lut_hue_hue[256];
+    float lut_hue_sat[256];
+    float lut_hue_luma[256];
 };
 
 struct ParsedPolyPt {
@@ -1567,6 +1571,9 @@ struct ParsedLayerFx {
     ParsedMask mask;
     ParsedCornerPin pin;
     std::vector<ParsedVideoFx> chain;
+    std::string resample_mode = "off";
+    int64_t next_source_time_ms = -1;
+    float blend_alpha = 0.0f;
 
     bool has_spatial_fx() const {
         for (const auto& f : chain) {
@@ -1583,13 +1590,17 @@ struct ParsedLayerFx {
         }
         return false;
     }
+    bool has_resample() const {
+        return (resample_mode == "frame_blend" || resample_mode == "optical_flow") &&
+               next_source_time_ms >= 0 && blend_alpha > 0.02f && blend_alpha < 0.98f;
+    }
     bool any_active() const {
         return wheels.enabled || curves.enabled || (lut != nullptr && lut_strength > 0.005f) ||
-               mask.enabled || pin.enabled || !chain.empty();
+               mask.enabled || pin.enabled || !chain.empty() || has_resample();
     }
 };
 
-static bool build_curve_lut_from_json(const JsonVal& arr, float out_lut[256]) {
+static bool build_curve_lut_from_json(const JsonVal& arr, float out_lut[256], bool flat_neutral = false) {
     if (!arr.is_array() || arr.arr.size() < 2) return false;
     std::vector<std::pair<float, float>> pts;
     pts.reserve(arr.arr.size());
@@ -1597,7 +1608,7 @@ static bool build_curve_lut_from_json(const JsonVal& arr, float out_lut[256]) {
     for (const auto& el : arr.arr) {
         if (!el.is_object()) continue;
         float x = el.get("x").as_f32(0.0f);
-        float y = el.get("y").as_f32(0.0f);
+        float y = el.get("y").as_f32(flat_neutral ? 0.5f : 0.0f);
         max_v = std::max(max_v, std::max(x, y));
         pts.push_back({ x, y });
     }
@@ -1648,7 +1659,7 @@ static bool build_curve_lut_from_json(const JsonVal& arr, float out_lut[256]) {
     bool non_identity = false;
     for (int i = 0; i < 256; ++i) {
         float x = (float)i / 255.0f;
-        float y = x;
+        float y = flat_neutral ? 0.5f : x;
         if (x <= uniq.front().first) y = uniq.front().second;
         else if (x >= uniq.back().first) y = uniq.back().second;
         else {
@@ -1662,7 +1673,8 @@ static bool build_curve_lut_from_json(const JsonVal& arr, float out_lut[256]) {
                 (t3 - t2) * h[seg] * m[seg + 1];
         }
         out_lut[i] = std::clamp(y, 0.0f, 1.0f);
-        if (fabsf(out_lut[i] - x) > 0.004f) non_identity = true;
+        float ref = flat_neutral ? 0.5f : x;
+        if (fabsf(out_lut[i] - ref) > 0.004f) non_identity = true;
     }
     return non_identity;
 }
@@ -1695,14 +1707,18 @@ static void parse_layer_fx_json(const uint8_t* fx_json, uint64_t fx_len, ParsedL
         out.wheels.tint = cw.get("tint").as_f32(0.0f);
     }
 
-    // 2. Color Curves
+    // 2. Color Curves (Luma / RGB + Hue vs Hue / Sat / Luma)
     const JsonVal& cc = root.get("color_curves");
     if (cc.is_object() && cc.get("enabled").as_bool(false)) {
-        out.curves.has_luma = build_curve_lut_from_json(cc.get("luma"), out.curves.lut_luma);
-        out.curves.has_r    = build_curve_lut_from_json(cc.get("red"), out.curves.lut_r);
-        out.curves.has_g    = build_curve_lut_from_json(cc.get("green"), out.curves.lut_g);
-        out.curves.has_b    = build_curve_lut_from_json(cc.get("blue"), out.curves.lut_b);
-        out.curves.enabled  = out.curves.has_luma || out.curves.has_r || out.curves.has_g || out.curves.has_b;
+        out.curves.has_luma     = build_curve_lut_from_json(cc.get("luma"), out.curves.lut_luma, false);
+        out.curves.has_r        = build_curve_lut_from_json(cc.get("red"), out.curves.lut_r, false);
+        out.curves.has_g        = build_curve_lut_from_json(cc.get("green"), out.curves.lut_g, false);
+        out.curves.has_b        = build_curve_lut_from_json(cc.get("blue"), out.curves.lut_b, false);
+        out.curves.has_hue_hue  = build_curve_lut_from_json(cc.get("hue_vs_hue"), out.curves.lut_hue_hue, true);
+        out.curves.has_hue_sat  = build_curve_lut_from_json(cc.get("hue_vs_sat"), out.curves.lut_hue_sat, true);
+        out.curves.has_hue_luma = build_curve_lut_from_json(cc.get("hue_vs_luma"), out.curves.lut_hue_luma, true);
+        out.curves.enabled      = out.curves.has_luma || out.curves.has_r || out.curves.has_g || out.curves.has_b ||
+                                  out.curves.has_hue_hue || out.curves.has_hue_sat || out.curves.has_hue_luma;
     }
 
     // 3. .cube 3D LUT
@@ -1795,6 +1811,11 @@ static void parse_layer_fx_json(const uint8_t* fx_json, uint64_t fx_len, ParsedL
             out.chain.push_back(std::move(f));
         }
     }
+
+    // 7. Slow-Motion Frame Synthesis (Frame Blend / Optical Flow)
+    out.resample_mode = ascii_lower(root.get("resample_mode").as_str("off"));
+    out.next_source_time_ms = root.get("next_source_time_ms").as_i64(-1);
+    out.blend_alpha = std::clamp(root.get("blend_alpha").as_f32(0.0f), 0.0f, 1.0f);
 }
 
 static inline float smoothstep_f(float e0, float e1, float x) {
@@ -1980,6 +2001,40 @@ static inline void apply_color_wheels(float& r, float& g, float& b, const Parsed
     }
 }
 
+static inline void rgb_to_hsv_f(float r, float g, float b, float& h, float& s, float& v) {
+    float mx = std::max(r, std::max(g, b));
+    float mn = std::min(r, std::min(g, b));
+    float d = mx - mn;
+    v = mx;
+    s = mx > 1e-5f ? (d / mx) : 0.0f;
+    if (d < 1e-5f) {
+        h = 0.0f;
+    } else if (mx == r) {
+        h = fmodf(((g - b) / d) + 6.0f, 6.0f) / 6.0f;
+    } else if (mx == g) {
+        h = (((b - r) / d) + 2.0f) / 6.0f;
+    } else {
+        h = (((r - g) / d) + 4.0f) / 6.0f;
+    }
+}
+
+static inline void hsv_to_rgb_f(float h, float s, float v, float& r, float& g, float& b) {
+    h = h - floorf(h);
+    float c = v * s;
+    float hp = h * 6.0f;
+    float x = c * (1.0f - fabsf(fmodf(hp, 2.0f) - 1.0f));
+    float m = v - c;
+    if (hp < 1.0f) { r = c; g = x; b = 0; }
+    else if (hp < 2.0f) { r = x; g = c; b = 0; }
+    else if (hp < 3.0f) { r = 0; g = c; b = x; }
+    else if (hp < 4.0f) { r = 0; g = x; b = c; }
+    else if (hp < 5.0f) { r = x; g = 0; b = c; }
+    else { r = c; g = 0; b = x; }
+    r = std::clamp(r + m, 0.0f, 1.0f);
+    g = std::clamp(g + m, 0.0f, 1.0f);
+    b = std::clamp(b + m, 0.0f, 1.0f);
+}
+
 static inline void apply_color_curves(float& r, float& g, float& b, const ParsedColorCurves& cc) {
     if (!cc.enabled) return;
     auto lookup = [](const float lut[256], float v) -> float {
@@ -1996,6 +2051,17 @@ static inline void apply_color_curves(float& r, float& g, float& b, const Parsed
     if (cc.has_r) r = lookup(cc.lut_r, r);
     if (cc.has_g) g = lookup(cc.lut_g, g);
     if (cc.has_b) b = lookup(cc.lut_b, b);
+    if (cc.has_hue_hue || cc.has_hue_sat || cc.has_hue_luma) {
+        float h, s, v;
+        rgb_to_hsv_f(r, g, b, h, s, v);
+        if (s > 0.01f) {
+            float nh = h, ns = s, nv = v;
+            if (cc.has_hue_hue)  nh = h + (lookup(cc.lut_hue_hue, h) - 0.5f) * 0.5f;
+            if (cc.has_hue_sat)  ns = std::clamp(s * (lookup(cc.lut_hue_sat, h) * 2.0f), 0.0f, 1.0f);
+            if (cc.has_hue_luma) nv = std::clamp(v + (lookup(cc.lut_hue_luma, h) - 0.5f) * 0.6f, 0.0f, 1.0f);
+            hsv_to_rgb_f(nh, ns, nv, r, g, b);
+        }
+    }
 }
 
 // Fast O(W*H) 3-pass separable box blur approximating Gaussian blur on premultiplied RGBA
@@ -2279,6 +2345,7 @@ static bool render_layer_into_rgba(
     }
 
     std::string path_u8((const char*)path_utf8, (size_t)path_len);
+    std::vector<uint8_t> synthesized_rgba;
     const uint8_t* src_px = nullptr;
     uint32_t src_w = 0, src_h = 0;
     if (is_image) {
@@ -2291,6 +2358,78 @@ static bool render_layer_into_rgba(
         const VideoFrameSlot* vf = decode_video_frame_cached(path_u8, spec.source_time_ms, dec_w, dec_h);
         if (!vf || vf->rgba.empty()) return false;
         src_px = vf->rgba.data(); src_w = vf->w; src_h = vf->h;
+
+        // Slow-motion frame synthesis: Frame Blend or Optical-Flow block-compensated interpolation
+        if (fx.has_resample()) {
+            std::vector<uint8_t> f0 = vf->rgba;
+            uint32_t w0 = vf->w, h0 = vf->h;
+            const VideoFrameSlot* vf2 = decode_video_frame_cached(path_u8, fx.next_source_time_ms, dec_w, dec_h);
+            if (vf2 && vf2->w == w0 && vf2->h == h0 && vf2->rgba.size() == f0.size()) {
+                const uint8_t* f1 = vf2->rgba.data();
+                synthesized_rgba.resize(f0.size());
+                float a = fx.blend_alpha;
+                float ia = 1.0f - a;
+                if (fx.resample_mode == "optical_flow" && w0 >= 32 && h0 >= 32) {
+                    const int BS = 16;
+                    const int SR = 8;
+                    int gx = (int)(w0 + BS - 1) / BS;
+                    int gy = (int)(h0 + BS - 1) / BS;
+                    std::vector<float> mvx((size_t)gx * (size_t)gy, 0.0f);
+                    std::vector<float> mvy((size_t)gx * (size_t)gy, 0.0f);
+                    auto luma_at = [&](const uint8_t* p, int x, int y) -> int {
+                        int cx_i = std::clamp(x, 0, (int)w0 - 1);
+                        int cy_i = std::clamp(y, 0, (int)h0 - 1);
+                        const uint8_t* q = p + ((size_t)cy_i * (size_t)w0 + (size_t)cx_i) * 4u;
+                        return (q[0] * 3 + q[1] * 6 + q[2]) / 10;
+                    };
+                    for (int by = 0; by < gy; ++by) {
+                        for (int bx = 0; bx < gx; ++bx) {
+                            int x0 = bx * BS, y0 = by * BS;
+                            int best_dx = 0, best_dy = 0, best_sad = INT_MAX;
+                            for (int dy = -SR; dy <= SR; dy += 2) {
+                                for (int dx = -SR; dx <= SR; dx += 2) {
+                                    int sad = 0;
+                                    for (int sy = 0; sy < BS && y0 + sy < (int)h0; sy += 4) {
+                                        for (int sx = 0; sx < BS && x0 + sx < (int)w0; sx += 4) {
+                                            sad += abs(luma_at(f0.data(), x0 + sx, y0 + sy) -
+                                                       luma_at(f1, x0 + sx + dx, y0 + sy + dy));
+                                        }
+                                    }
+                                    if (sad < best_sad) { best_sad = sad; best_dx = dx; best_dy = dy; }
+                                }
+                            }
+                            mvx[(size_t)by * (size_t)gx + (size_t)bx] = (float)best_dx;
+                            mvy[(size_t)by * (size_t)gx + (size_t)bx] = (float)best_dy;
+                        }
+                    }
+                    for (int y = 0; y < (int)h0; ++y) {
+                        int by = std::min(y / BS, gy - 1);
+                        for (int x = 0; x < (int)w0; ++x) {
+                            int bx = std::min(x / BS, gx - 1);
+                            float dx = mvx[(size_t)by * (size_t)gx + (size_t)bx];
+                            float dy = mvy[(size_t)by * (size_t)gx + (size_t)bx];
+                            int x0s = std::clamp((int)lroundf((float)x - a * dx), 0, (int)w0 - 1);
+                            int y0s = std::clamp((int)lroundf((float)y - a * dy), 0, (int)h0 - 1);
+                            int x1s = std::clamp((int)lroundf((float)x + ia * dx), 0, (int)w0 - 1);
+                            int y1s = std::clamp((int)lroundf((float)y + ia * dy), 0, (int)h0 - 1);
+                            const uint8_t* p0 = f0.data() + ((size_t)y0s * (size_t)w0 + (size_t)x0s) * 4u;
+                            const uint8_t* p1 = f1 + ((size_t)y1s * (size_t)w0 + (size_t)x1s) * 4u;
+                            uint8_t* dp = synthesized_rgba.data() + ((size_t)y * (size_t)w0 + (size_t)x) * 4u;
+                            dp[0] = (uint8_t)(p0[0] * ia + p1[0] * a + 0.5f);
+                            dp[1] = (uint8_t)(p0[1] * ia + p1[1] * a + 0.5f);
+                            dp[2] = (uint8_t)(p0[2] * ia + p1[2] * a + 0.5f);
+                            dp[3] = (uint8_t)(p0[3] * ia + p1[3] * a + 0.5f);
+                        }
+                    }
+                } else {
+                    for (size_t k = 0; k < f0.size(); ++k) {
+                        synthesized_rgba[k] = (uint8_t)(f0[k] * ia + f1[k] * a + 0.5f);
+                    }
+                }
+                src_px = synthesized_rgba.data();
+                src_w = w0; src_h = h0;
+            }
+        }
     }
 
     float u0 = std::clamp(spec.crop_l, 0.0f, 0.95f);
@@ -4441,16 +4580,63 @@ extern "C" uint32_t clippa_native_export_begin_mix(
                 flt.push_back("volume=-1");
             }
 
+            // Optional Per-Component (L / R) Independent Channel Processing (Section 9J)
+            std::vector<std::string> comp_l_flt, comp_r_flt;
+            bool has_comp_proc = false;
+            const JsonVal& comps_j = cj.get("audio_components");
+            if (comps_j.is_array() && !comps_j.arr.empty()) {
+                for (const auto& comp : comps_j.arr) {
+                    if (!comp.is_object()) continue;
+                    std::string ch = ascii_lower(comp.get("channel").as_str("left"));
+                    auto& cf = (ch == "right" || ch == "r") ? comp_r_flt : comp_l_flt;
+                    bool en = comp.get("enabled").as_bool(true);
+                    double cg = std::clamp(comp.get("gain_db").as_num(0.0), -60.0, 24.0);
+                    double vi = std::clamp(comp.get("voice_isolation").as_num(0.0), 0.0, 1.0);
+                    double nr = std::clamp(comp.get("noise_removal").as_num(0.0), 0.0, 1.0);
+                    double hm = std::clamp(comp.get("hum_removal").as_num(0.0), 0.0, 1.0);
+                    bool ceq = comp.get("eq_enabled").as_bool(false);
+                    if (!en) {
+                        cf.push_back("volume=0");
+                        has_comp_proc = true;
+                    } else {
+                        if (ceq) {
+                            append_eq_and_audio_fx_filters(cf, true, comp.get("eq_bands"), JsonVal::null_singleton());
+                            has_comp_proc = true;
+                        }
+                        if (hm > 0.02) {
+                            cf.push_back("equalizer=f=60:t=q:w=10:g=" + fmt_f(-18.0 * hm, 2));
+                            cf.push_back("equalizer=f=50:t=q:w=10:g=" + fmt_f(-14.0 * hm, 2));
+                            has_comp_proc = true;
+                        }
+                        if (nr > 0.02) {
+                            cf.push_back("afftdn=nr=" + fmt_f(6.0 + 24.0 * nr, 1) + ":nf=-40");
+                            has_comp_proc = true;
+                        }
+                        if (vi > 0.02) {
+                            cf.push_back("highpass=f=" + fmt_f(90.0 + 80.0 * vi, 1));
+                            cf.push_back("lowpass=f=" + fmt_f(14000.0 - 5500.0 * vi, 1));
+                            has_comp_proc = true;
+                        }
+                        if (fabs(cg) > 0.05) {
+                            cf.push_back("volume=" + fmt_f(cg, 2) + "dB");
+                            has_comp_proc = true;
+                        }
+                    }
+                }
+            }
+
             // Clip EQ & Audio FX
-            append_eq_and_audio_fx_filters(flt, cj.get("eq_enabled").as_bool(false), cj.get("eq_bands"), cj.get("audio_fx"));
+            std::vector<std::string> post_comp_flt;
+            auto& fx_target = has_comp_proc ? post_comp_flt : flt;
+            append_eq_and_audio_fx_filters(fx_target, cj.get("eq_enabled").as_bool(false), cj.get("eq_bands"), cj.get("audio_fx"));
 
             // Gain + Volume automation envelope
             double gain_db = std::clamp(cj.get("gain_db").as_num(0.0), -60.0, 24.0);
             std::string env_expr = build_volume_envelope_expr(cj.get("volume_points"), gain_db);
             if (!env_expr.empty()) {
-                flt.push_back("volume='" + env_expr + "':eval=frame");
+                fx_target.push_back("volume='" + env_expr + "':eval=frame");
             } else if (fabs(gain_db) > 0.05) {
-                flt.push_back("volume=" + fmt_f(gain_db, 2) + "dB");
+                fx_target.push_back("volume=" + fmt_f(gain_db, 2) + "dB");
             }
 
             // Stereo Pan (dynamic pan_points automation OR static pan)
@@ -4460,12 +4646,12 @@ extern "C" uint32_t clippa_native_export_begin_mix(
             if (!dyn_pan && fabs(pan) > 0.005) {
                 double lg = std::clamp(1.0 - pan, 0.0, 1.0);
                 double rg = std::clamp(1.0 + pan, 0.0, 1.0);
-                flt.push_back("pan=stereo|c0=" + fmt_f(lg, 3) + "*c0|c1=" + fmt_f(rg, 3) + "*c1");
+                fx_target.push_back("pan=stereo|c0=" + fmt_f(lg, 3) + "*c0|c1=" + fmt_f(rg, 3) + "*c1");
             }
 
             // Fade-in / Fade-out with curves + Timeline offset placement
             std::vector<std::string> post_flt;
-            auto& target_tail = dyn_pan ? post_flt : flt;
+            auto& target_tail = dyn_pan ? post_flt : fx_target;
 
             int64_t fi_ms = std::clamp<int64_t>(cj.get("fade_in_ms").as_i64(0), 0, vis_dur_ms);
             int64_t fo_ms = std::clamp<int64_t>(cj.get("fade_out_ms").as_i64(0), 0, vis_dur_ms);
@@ -4492,6 +4678,19 @@ extern "C" uint32_t clippa_native_export_begin_mix(
             for (size_t f = 0; f < flt.size(); ++f) {
                 if (f > 0) graph += ",";
                 graph += flt[f];
+            }
+            if (has_comp_proc) {
+                graph += ",channelsplit=channel_layout=stereo[acL" + ci_s + "][acR" + ci_s + "];\n";
+                graph += "[acL" + ci_s + "]";
+                if (comp_l_flt.empty()) graph += "anull";
+                else for (size_t f = 0; f < comp_l_flt.size(); ++f) { if (f > 0) graph += ","; graph += comp_l_flt[f]; }
+                graph += "[acLo" + ci_s + "];\n";
+                graph += "[acR" + ci_s + "]";
+                if (comp_r_flt.empty()) graph += "anull";
+                else for (size_t f = 0; f < comp_r_flt.size(); ++f) { if (f > 0) graph += ","; graph += comp_r_flt[f]; }
+                graph += "[acRo" + ci_s + "];\n";
+                graph += "[acLo" + ci_s + "][acRo" + ci_s + "]amerge=inputs=2,aformat=channel_layouts=stereo";
+                for (const auto& pf : post_comp_flt) graph += "," + pf;
             }
             if (dyn_pan) {
                 graph += ",channelsplit=channel_layout=stereo[cpL" + ci_s + "][cpR" + ci_s + "];\n";

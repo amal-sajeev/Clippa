@@ -139,6 +139,24 @@ uint32_t clippa_native_draw_media_layer(
     uint32_t is_image,
     const ClippaLayerDrawC* spec
 );
+uint32_t clippa_native_draw_media_layer_ex(
+    const uint8_t* path_utf8, uint64_t path_len,
+    uint32_t is_image,
+    const ClippaLayerDrawC* spec,
+    const uint8_t* fx_json, uint64_t fx_len
+);
+uint32_t clippa_native_draw_transition_layer(
+    const uint8_t* out_path, uint64_t out_path_len,
+    uint32_t out_is_image,
+    const ClippaLayerDrawC* out_spec,
+    const uint8_t* out_fx_json, uint64_t out_fx_len,
+    const uint8_t* in_path, uint64_t in_path_len,
+    uint32_t in_is_image,
+    const ClippaLayerDrawC* in_spec,
+    const uint8_t* in_fx_json, uint64_t in_fx_len,
+    const uint8_t* transition_json, uint64_t transition_len,
+    float progress
+);
 uint32_t clippa_native_apply_post_fx(
     uint32_t vignette_mode, float vignette_strength,
     float fade_black, float fade_white,
@@ -164,7 +182,7 @@ void     clippa_native_audio_set_state(uint32_t playing, int64_t time_ms, float 
 int64_t  clippa_native_audio_get_time_ms(void);
 uint32_t clippa_native_audio_play_sfx(const uint8_t* path_utf8, uint64_t path_len, float volume);
 
-// 5. Streaming FFmpeg Video Exporter (1:1 WYSIWYG pipe)
+// 5. Streaming FFmpeg Video Exporter (1:1 WYSIWYG pipe + Real Multi-Track Audio Mixer)
 uint32_t clippa_native_export_begin(
     const uint8_t* out_path, uint64_t out_path_len,
     const uint8_t* audio_src_path, uint64_t audio_src_len,
@@ -180,11 +198,50 @@ uint32_t clippa_native_export_begin(
     int64_t  audio_start_ms,
     int64_t  audio_dur_ms
 );
+uint32_t clippa_native_export_begin_mix(
+    const uint8_t* out_path, uint64_t out_path_len,
+    const uint8_t* mix_json, uint64_t mix_json_len,
+    uint32_t width, uint32_t height, uint32_t fps,
+    const uint8_t* vcodec, uint64_t vcodec_len,
+    uint32_t crf,
+    const uint8_t* preset, uint64_t preset_len,
+    const uint8_t* acodec, uint64_t acodec_len,
+    const uint8_t* abitrate, uint64_t abitrate_len,
+    uint32_t transparent_alpha,
+    uint32_t audio_only
+);
 uint32_t clippa_native_export_write_frame(const uint8_t* rgba, uint64_t rgba_len);
 uint32_t clippa_native_export_finish(void);
 void     clippa_native_export_cancel(void);
 
-// 6. Async Whisper Auto-Transcription Runner
+// 6. Native Media Analysis & Proxy Generator
+uint64_t clippa_native_detect_silence(
+    const uint8_t* path_utf8, uint64_t path_len,
+    float threshold_db,
+    int64_t min_duration_ms,
+    uint8_t* out_json, uint64_t out_cap
+);
+uint64_t clippa_native_detect_scenes(
+    const uint8_t* path_utf8, uint64_t path_len,
+    float threshold,
+    uint8_t* out_json, uint64_t out_cap
+);
+uint64_t clippa_native_detect_beats(
+    const uint8_t* path_utf8, uint64_t path_len,
+    uint8_t* out_json, uint64_t out_cap
+);
+uint64_t clippa_native_analyze_audio(
+    const uint8_t* path_utf8, uint64_t path_len,
+    int64_t start_ms, int64_t dur_ms,
+    uint8_t* out_json, uint64_t out_cap
+);
+uint32_t clippa_native_generate_proxy(
+    const uint8_t* src_path, uint64_t src_len,
+    const uint8_t* out_path, uint64_t out_len,
+    uint32_t max_height
+);
+
+// 7. Async Whisper Auto-Transcription Runner
 uint32_t clippa_native_transcribe_start(
     const uint8_t* video_path, uint64_t video_len,
     const uint8_t* lang, uint64_t lang_len,

@@ -2,6 +2,7 @@
 // Zero-dependency browser ES module aligned with Clippa v2 JSON schema & REST endpoints (#8).
 
 import { api, fmtTime, fmtShortTime } from "./api.js";
+import { SVG_POPOUT, SVG_DOCK } from "./popout.js";
 
 /* --------------------------------------------------------------------------
    SVG Icons (crisp 2px stroke set — zero Unicode/emoji glyphs)
@@ -510,8 +511,23 @@ export class SourceTrimmerPanel {
 
   hasFocus() {
     if (!this.container) return false;
-    const ae = typeof document !== "undefined" ? document.activeElement : null;
+    const ownerDoc = this.container.ownerDocument || document;
+    const ae = ownerDoc ? ownerDoc.activeElement : null;
     return this._focused || Boolean(ae && this.container.contains(ae));
+  }
+
+  updatePopoutButton() {
+    if (!this._popoutBtn) return;
+    const popped = Boolean(this.app?.popouts?.isPoppedOut("source"));
+    this._popoutBtn.innerHTML = popped ? SVG_DOCK : SVG_POPOUT;
+    this._popoutBtn.classList.toggle("active", popped);
+    this._popoutBtn.setAttribute("aria-label", popped ? "Dock Source Trimmer back into main window" : "Pop out Source Trimmer into separate window");
+    this._popoutBtn.setAttribute(
+      "data-tip",
+      popped
+        ? "Dock Source Trimmer::Return Source Trimmer back inside the main Studio window"
+        : "Pop Out Source Trimmer::Detach Source Trimmer into a separate floating window (Sony Vegas style)"
+    );
   }
 
   mount(containerEl) {
@@ -588,6 +604,17 @@ export class SourceTrimmerPanel {
       },
     });
 
+    const popped = Boolean(this.app?.popouts?.isPoppedOut("source"));
+    this._popoutBtn = el("button", {
+      class: "btn ghost compact icon-only" + (popped ? " active" : ""),
+      html: popped ? SVG_DOCK : SVG_POPOUT,
+      "aria-label": popped ? "Dock Source Trimmer back into main window" : "Pop out Source Trimmer into separate window",
+      "data-tip": popped
+        ? "Dock Source Trimmer::Return Source Trimmer back inside the main Studio window"
+        : "Pop Out Source Trimmer::Detach Source Trimmer into a separate floating window (Sony Vegas style)",
+      onClick: () => this.app?.popouts?.togglePopOut("source"),
+    });
+
     const topBar = el("div", { class: "vod-trimmer-bar" }, [
       el("span", { class: "panel-title", text: "Source" }),
       this._assetSelect,
@@ -595,6 +622,8 @@ export class SourceTrimmerPanel {
       mkStreamBtn("video_only", "V Only", "Video Only::Insert video stream without embedded audio"),
       mkStreamBtn("audio_only", "A Only", "Audio Only::Insert audio stream onto an audio lane"),
       revBtn,
+      el("span", { style: "flex:1" }),
+      this._popoutBtn,
     ]);
 
     // Independent video element
@@ -3853,6 +3882,18 @@ export class MulticamViewerPanel {
             onClick: () => this.expandToTracks(grp.id),
           })
         : null,
+      (() => {
+        const popped = Boolean(this.app?.popouts?.isPoppedOut("multicam"));
+        return el("button", {
+          class: "btn ghost compact icon-only" + (popped ? " active" : ""),
+          html: popped ? SVG_DOCK : SVG_POPOUT,
+          "aria-label": popped ? "Dock Multicam back into main window" : "Pop out Multicam into separate window",
+          "data-tip": popped
+            ? "Dock Multicam::Return Multicam Viewer back inside the main Studio window"
+            : "Pop Out Multicam::Detach Multicam Viewer into a separate floating window (Sony Vegas style)",
+          onClick: () => this.app?.popouts?.togglePopOut("multicam"),
+        });
+      })(),
     ]);
 
     root.appendChild(topBar);

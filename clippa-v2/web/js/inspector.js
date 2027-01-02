@@ -109,12 +109,14 @@ function stylesMatchRoughly(a, b) {
   );
 }
 
-/** Global floating tooltip listener for every [data-tip] element in the studio. */
-export function initTooltipSystem() {
-  const tipEl = document.getElementById("studio-tooltip");
-  const tipTitle = document.getElementById("tip-title");
-  const tipKbd = document.getElementById("tip-kbd");
-  const tipDesc = document.getElementById("tip-desc");
+/** Global floating tooltip listener for every [data-tip] element in a window document. */
+export function initTooltipSystem(doc = document) {
+  const tipEl = doc.getElementById("studio-tooltip");
+  const tipTitle = doc.getElementById("tip-title");
+  const tipKbd = doc.getElementById("tip-kbd");
+  const tipDesc = doc.getElementById("tip-desc");
+  if (!tipEl || !tipTitle || !tipKbd || !tipDesc) return;
+  const view = doc.defaultView || window;
   let timer = null;
   let curTarget = null;
 
@@ -159,14 +161,14 @@ export function initTooltipSystem() {
     const br = tipEl.getBoundingClientRect();
     let x = tr.left + tr.width * 0.5 - br.width * 0.5;
     let y = tr.bottom + 8;
-    if (y + br.height > window.innerHeight - 8) y = tr.top - br.height - 8;
-    x = Math.max(8, Math.min(window.innerWidth - br.width - 8, x));
-    y = Math.max(8, Math.min(window.innerHeight - br.height - 8, y));
+    if (y + br.height > view.innerHeight - 8) y = tr.top - br.height - 8;
+    x = Math.max(8, Math.min(view.innerWidth - br.width - 8, x));
+    y = Math.max(8, Math.min(view.innerHeight - br.height - 8, y));
     tipEl.style.left = `${x}px`;
     tipEl.style.top = `${y}px`;
   };
 
-  document.addEventListener("pointerover", (e) => {
+  doc.addEventListener("pointerover", (e) => {
     const t = e.target.closest?.("[data-tip]");
     if (!t) { hide(); return; }
     if (t === curTarget) return;
@@ -174,13 +176,13 @@ export function initTooltipSystem() {
     curTarget = t;
     timer = setTimeout(() => show(t), 260);
   });
-  document.addEventListener("pointerout", (e) => {
+  doc.addEventListener("pointerout", (e) => {
     if (!curTarget) return;
     const rel = e.relatedTarget?.closest?.("[data-tip]");
     if (rel !== curTarget) hide();
   });
-  document.addEventListener("pointerdown", hide);
-  document.addEventListener("scroll", hide, true);
+  doc.addEventListener("pointerdown", hide);
+  doc.addEventListener("scroll", hide, true);
 }
 
 export class InspectorView {
@@ -663,7 +665,7 @@ export class InspectorView {
   }
 
   renderLeftListOnly() {
-    const wrap = document.getElementById("left-cap-list-wrap");
+    const wrap = this.leftBody.querySelector("#left-cap-list-wrap");
     if (!wrap) return;
     wrap.innerHTML = "";
     const proj = this.app.project;
@@ -720,21 +722,23 @@ export class InspectorView {
     const hasAnySel = hasSub || Boolean(this.app.selectedClipId) || this.app.selectedClipIds.size > 0 || this.app.selectedSubIds.size > 0;
     const ids = ["btn-sub-scream", "btn-sub-snap", "btn-sub-chain", "btn-sub-dup", "btn-sub-merge", "btn-sub-del"];
     for (const id of ids) {
-      const b = document.getElementById(id);
+      const b = this.inlineEditorWrap.querySelector(`#${id}`);
       if (b) b.disabled = id === "btn-sub-del" ? !hasAnySel : !hasSub;
     }
+    const screamBtn = this.inlineEditorWrap.querySelector("#btn-sub-scream");
     if (sub) {
-      if (document.activeElement !== this.subEditor) {
+      const activeEl = this.subEditor.ownerDocument?.activeElement;
+      if (activeEl !== this.subEditor) {
         this.subEditor.value = sub.text || "";
       }
       this.subEditor.disabled = false;
       this.subEditorTc.textContent = `${fmtTime(sub.start_ms)} – ${fmtTime(sub.end_ms)}`;
-      document.getElementById("btn-sub-scream").classList.toggle("active", Boolean(sub.scream_active));
+      if (screamBtn) screamBtn.classList.toggle("active", Boolean(sub.scream_active));
     } else {
       this.subEditor.value = "";
       this.subEditor.disabled = true;
       this.subEditorTc.textContent = "No selection";
-      document.getElementById("btn-sub-scream").classList.remove("active");
+      if (screamBtn) screamBtn.classList.remove("active");
     }
   }
 

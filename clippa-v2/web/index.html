@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClippaClippa v2 — Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%234D9BFF'/%3E%3Cpath d='M9 7.5l8 4.5-8 4.5z' fill='%2306111F'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./app.css?v=10" />
+  <link rel="stylesheet" href="./app.css?v=11" />
 </head>
 <body>
   <div class="app-shell">
@@ -79,7 +79,12 @@
       <aside id="dock-left" class="panel dock-left">
         <div class="panel-header">
           <span class="panel-title">Library</span>
-          <span id="left-meta" class="panel-meta mono">0 items</span>
+          <div class="panel-header-actions">
+            <span id="left-meta" class="panel-meta mono">0 items</span>
+            <button id="btn-popout-library" class="btn ghost compact icon-only" aria-label="Pop out Library into separate window" data-tip="Pop Out Library::Detach Library into a separate floating window (Sony Vegas style)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            </button>
+          </div>
         </div>
         <div class="tab-bar" role="tablist" aria-label="Library sections">
           <button id="tab-left-captions" class="tab-btn active" role="tab" aria-selected="true" aria-controls="left-body" data-left-tab="captions" data-tip="Captions::Browse, search, select, and edit subtitle events">Captions</button>
@@ -214,7 +219,12 @@
       <aside id="dock-right" class="panel dock-right">
         <div class="panel-header">
           <span class="panel-title">Inspector</span>
-          <span id="insp-meta" class="panel-meta">Text Style</span>
+          <div class="panel-header-actions">
+            <span id="insp-meta" class="panel-meta">Text Style</span>
+            <button id="btn-popout-inspector" class="btn ghost compact icon-only" aria-label="Pop out Inspector into separate window" data-tip="Pop Out Inspector::Detach Inspector into a separate floating window (Sony Vegas style)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            </button>
+          </div>
         </div>
         <div class="tab-bar" role="tablist" aria-label="Inspector sections">
           <button id="tab-insp-text" class="tab-btn active" role="tab" aria-selected="true" aria-controls="insp-body" data-insp-tab="text" data-tip="Text Style::Font, visual color swatches, multi-stroke outlines, backdrop box, and transitions">Text</button>

@@ -4,6 +4,7 @@ import { PreviewStage } from "./preview.js";
 import { TimelineView } from "./timeline.js";
 import { InspectorView, initTooltipSystem } from "./inspector.js";
 import { TrackMotionPanel, defaultMotionConfig } from "./motion.js";
+import { PopoutManager } from "./popout.js";
 import { detectOverlaps, FADE_CURVES } from "./evaluator.js";
 import {
   createTransitionDescriptor,
@@ -147,7 +148,14 @@ class ClippaStudio {
     this.sourcePaneEl = document.getElementById("source-monitor-pane");
     this.multicamEl = document.getElementById("multicam-grid");
     this.scopesEl = document.getElementById("scopes-dock");
+    this.dockLeftEl = document.getElementById("dock-left");
+    this.dockRightEl = document.getElementById("dock-right");
+    this.splitLeftEl = document.getElementById("split-left");
+    this.splitRightEl = document.getElementById("split-right");
+    this.logCountEl = document.getElementById("log-count");
+    this.tmOpen = false;
 
+    this.popouts = new PopoutManager(this);
     this.motionPanel = new TrackMotionPanel(this);
     this.preview = new PreviewStage(this);
     this.timeline = new TimelineView(this);
@@ -190,8 +198,7 @@ class ClippaStudio {
       const msg = err?.message || String(err);
       this.setStatus(`${label} failed: ${msg}`, "err");
       this.activityLog.push({ time_str: fmtTime(this.playheadMs), tone: "err", title: `${label} Failed`, detail: msg });
-      const lc = document.getElementById("log-count");
-      if (lc) lc.textContent = String(this.activityLog.length);
+      if (this.logCountEl) this.logCountEl.textContent = String(this.activityLog.length);
       return null;
     }
   }
@@ -364,7 +371,7 @@ class ClippaStudio {
 
     document.getElementById("btn-undo").disabled = !this.canUndo;
     document.getElementById("btn-redo").disabled = !this.canRedo;
-    document.getElementById("log-count").textContent = String(this.activityLog.length);
+    if (this.logCountEl) this.logCountEl.textContent = String(this.activityLog.length);
     document.getElementById("stage-res").textContent = `${this.project.canvas_width}×${this.project.canvas_height} · ${Math.round(this.project.canvas_fps)} fps`;
     if (this.preview?.resizeCanvas) this.preview.resizeCanvas();
 
@@ -403,20 +410,65 @@ class ClippaStudio {
   }
 
   refreshMotionViews() {
-    if (!this.tmDrawer.hidden) this.motionPanel.renderIntoDrawer(this.tmDrawer);
+    if (!this.tmDrawer.hidden || this.popouts?.isPoppedOut("track_motion")) {
+      this.motionPanel.renderIntoDrawer(this.tmDrawer);
+    }
   }
 
-  toggleTrackMotionDrawer(forceState = null) {
-    const open = forceState != null ? Boolean(forceState) : this.tmDrawer.hidden;
-    this.tmDrawer.hidden = !open;
-    this.splitTm.hidden = !open;
-    document.body.classList.toggle("tm-open", open);
-    document.getElementById("btn-toggle-tm").classList.toggle("active", open);
-    if (open) this.motionPanel.renderIntoDrawer(this.tmDrawer);
+  toggleTrackMotionDrawer(forceState = null, { forceDocked = false } = {}) {
+    const isPopped = Boolean(this.popouts?.isPoppedOut("track_motion"));
+    const currentlyOpen = isPopped || !this.tmDrawer.hidden;
+    const open = forceState != null ? Boolean(forceState) : !currentlyOpen;
+    if (!open) {
+      this.tmOpen = false;
+      if (isPopped) {
+        this.popouts.dockBack("track_motion", { keepOpen: false });
+      } else {
+        this.tmDrawer.hidden = true;
+        this.splitTm.hidden = true;
+        document.body.classList.remove("tm-open");
+        document.getElementById("btn-toggle-tm")?.classList.remove("active");
+        setTimeout(() => this.preview.resizeCanvas(), 40);
+      }
+      return;
+    }
+    this.tmOpen = true;
+    if (!forceDocked && this.popouts) {
+      if (isPopped) {
+        this.popouts.focus("track_motion");
+        this.motionPanel.renderIntoDrawer(this.tmDrawer);
+      } else {
+        this.popouts.popOut("track_motion");
+      }
+      return;
+    }
+    this.tmDrawer.hidden = false;
+    this.splitTm.hidden = false;
+    document.body.classList.add("tm-open");
+    document.getElementById("btn-toggle-tm")?.classList.add("active");
+    this.motionPanel.renderIntoDrawer(this.tmDrawer);
     setTimeout(() => this.preview.resizeCanvas(), 40);
   }
 
-  openTrackMotion(scope, targetId = null, openWide = false) {
+  ensureInspectorVisible() {
+    if (this.popouts?.isPoppedOut("inspector")) {
+      this.popouts.focus("inspector");
+    } else if (this.dockRightEl) {
+      this.dockRightEl.classList.remove("collapsed");
+    }
+    document.getElementById("btn-toggle-right")?.classList.add("active");
+  }
+
+  ensureLibraryVisible() {
+    if (this.popouts?.isPoppedOut("library")) {
+      this.popouts.focus("library");
+    } else if (this.dockLeftEl) {
+      this.dockLeftEl.classList.remove("collapsed");
+    }
+    document.getElementById("btn-toggle-left")?.classList.add("active");
+  }
+
+  openTrackMotion(scope, targetId = null, openWide = true) {
     this.motionPanel.scope = scope;
     if (scope === "track" && targetId) {
       this.motionPanel.targetTrackId = targetId;
@@ -424,15 +476,26 @@ class ClippaStudio {
     }
     this.motionPanel.selectedKfIdx = 0;
     this.inspTab = "motion";
-    document.getElementById("dock-right").classList.remove("collapsed");
-    document.getElementById("btn-toggle-right").classList.add("active");
-    if (openWide) this.toggleTrackMotionDrawer(true);
+    if (openWide) {
+      this.toggleTrackMotionDrawer(true);
+    } else {
+      this.ensureInspectorVisible();
+    }
     this.inspector.renderRight();
     this.refreshMotionViews();
   }
 
   toggleSourceMonitor(forceState = null) {
-    const next = forceState != null ? Boolean(forceState) : !this.showSourceMonitor;
+    const isPopped = Boolean(this.popouts?.isPoppedOut("source"));
+    const next = forceState != null ? Boolean(forceState) : !(this.showSourceMonitor || isPopped);
+    if (!next && isPopped) {
+      this.popouts.dockBack("source", { keepOpen: false });
+      return;
+    }
+    if (next && isPopped) {
+      this.popouts.focus("source");
+      return;
+    }
     this.showSourceMonitor = next;
     this.sourcePaneEl.hidden = !next;
     document.getElementById("btn-toggle-source").classList.toggle("active", next);
@@ -446,11 +509,21 @@ class ClippaStudio {
 
   openAssetInTrimmer(assetId) {
     if (!this.showSourceMonitor) this.toggleSourceMonitor(true);
+    else if (this.popouts?.isPoppedOut("source")) this.popouts.focus("source");
     this.sourceTrimmer.loadAsset(assetId);
   }
 
   toggleMulticam(forceState = null) {
-    const next = forceState != null ? Boolean(forceState) : !this.showMulticam;
+    const isPopped = Boolean(this.popouts?.isPoppedOut("multicam"));
+    const next = forceState != null ? Boolean(forceState) : !(this.showMulticam || isPopped);
+    if (!next && isPopped) {
+      this.popouts.dockBack("multicam", { keepOpen: false });
+      return;
+    }
+    if (next && isPopped) {
+      this.popouts.focus("multicam");
+      return;
+    }
     this.showMulticam = next;
     this.multicamEl.hidden = !next;
     document.getElementById("btn-toggle-multicam").classList.toggle("active", next);
@@ -462,7 +535,16 @@ class ClippaStudio {
   }
 
   toggleScopes(forceState = null) {
-    const next = forceState != null ? Boolean(forceState) : !this.showScopes;
+    const isPopped = Boolean(this.popouts?.isPoppedOut("scopes"));
+    const next = forceState != null ? Boolean(forceState) : !(this.showScopes || isPopped);
+    if (!next && isPopped) {
+      this.popouts.dockBack("scopes", { keepOpen: false });
+      return;
+    }
+    if (next && isPopped) {
+      this.popouts.focus("scopes");
+      return;
+    }
     this.showScopes = next;
     this.scopesEl.hidden = !next;
     document.getElementById("btn-toggle-scopes").classList.toggle("active", next);
@@ -554,6 +636,7 @@ class ClippaStudio {
     this.timeline.renderRuler();
     this.timeline.renderWaveform();
     this.refreshMotionViews();
+    this.popouts?.syncTheme(this.theme);
     if (notifyNative) api.setWindowTheme(this.theme === "amoled").catch(() => {});
   }
 
@@ -692,8 +775,7 @@ class ClippaStudio {
     this.selectedFadeTransition = null;
     if (openInspector) {
       this.inspTab = "fx";
-      document.getElementById("dock-right").classList.remove("collapsed");
-      document.getElementById("btn-toggle-right").classList.add("active");
+      this.ensureInspectorVisible();
     }
     if (skipTimelineRender) {
       this.timeline.syncSelectionClasses();
@@ -708,8 +790,7 @@ class ClippaStudio {
     this.selectedOverlapId = null;
     this.selectedFadeTransition = { itemId: item.id, isSub, side };
     this.inspTab = "fx";
-    document.getElementById("dock-right").classList.remove("collapsed");
-    document.getElementById("btn-toggle-right").classList.add("active");
+    this.ensureInspectorVisible();
     this.renderAll();
   }
 
@@ -2318,8 +2399,7 @@ class ClippaStudio {
     });
     document.getElementById("status-line").addEventListener("click", () => {
       if (document.getElementById("status-line").classList.contains("err")) {
-        document.getElementById("dock-right").classList.remove("collapsed");
-        document.getElementById("btn-toggle-right").classList.add("active");
+        this.ensureInspectorVisible();
         this.inspTab = "log";
         this.inspector.renderRight();
       }
@@ -2337,18 +2417,28 @@ class ClippaStudio {
     wsSel.value = this.workspaceMgr.activeId || "default";
     wsSel.addEventListener("change", () => this.workspaceMgr.apply(wsSel.value));
 
-    const dockL = document.getElementById("dock-left");
-    const dockR = document.getElementById("dock-right");
+    const dockL = this.dockLeftEl;
+    const dockR = this.dockRightEl;
     document.getElementById("btn-toggle-left").addEventListener("click", (e) => {
+      if (this.popouts.isPoppedOut("library")) {
+        this.popouts.focus("library");
+        return;
+      }
       const collapsed = dockL.classList.toggle("collapsed");
       e.currentTarget.classList.toggle("active", !collapsed);
       setTimeout(() => this.preview.resizeCanvas(), 240);
     });
     document.getElementById("btn-toggle-right").addEventListener("click", (e) => {
+      if (this.popouts.isPoppedOut("inspector")) {
+        this.popouts.focus("inspector");
+        return;
+      }
       const collapsed = dockR.classList.toggle("collapsed");
       e.currentTarget.classList.toggle("active", !collapsed);
       setTimeout(() => this.preview.resizeCanvas(), 240);
     });
+    document.getElementById("btn-popout-library")?.addEventListener("click", () => this.popouts.togglePopOut("library"));
+    document.getElementById("btn-popout-inspector")?.addEventListener("click", () => this.popouts.togglePopOut("inspector"));
 
     document.querySelectorAll("[data-left-tab]").forEach((b) => {
       b.addEventListener("click", () => { this.leftTab = b.dataset.leftTab; this.inspector.renderLeft(); });
@@ -2813,7 +2903,14 @@ class ClippaStudio {
       { label: "Export Subtitles…", kbd: "", run: () => this.runAction("Export Subtitles", async () => this.applyBackendState((await api.exportSubs()).state)) },
       { label: "Whisper Auto-Transcribe", kbd: "", run: () => document.getElementById("btn-whisper").click() },
       { label: "Add Caption", kbd: "", run: () => this.addCaption() },
-      { label: "Open Track Motion Studio", kbd: "", run: () => this.openTrackMotion("caption", this.selectedSubId, true) },
+      { label: "Open Track Motion Studio (Pop-Out Window)", kbd: "", run: () => this.openTrackMotion("caption", this.selectedSubId, true) },
+      { label: "Pop Out / Dock Track Motion Window", kbd: "", run: () => this.popouts.togglePopOut("track_motion") },
+      { label: "Pop Out / Dock Inspector Window", kbd: "", run: () => this.popouts.togglePopOut("inspector") },
+      { label: "Pop Out / Dock Library Window", kbd: "", run: () => this.popouts.togglePopOut("library") },
+      { label: "Pop Out / Dock Video Scopes Window", kbd: "", run: () => this.popouts.togglePopOut("scopes") },
+      { label: "Pop Out / Dock Source Trimmer Window", kbd: "", run: () => this.popouts.togglePopOut("source") },
+      { label: "Pop Out / Dock Multicam Window", kbd: "", run: () => this.popouts.togglePopOut("multicam") },
+      { label: "Dock All Floating Windows", kbd: "", run: () => this.popouts.dockAll() },
       { label: "Toggle Before / After FX Split Compare", kbd: "", run: () => this.toggleCompareSplit() },
       { label: "Toggle Video Scopes", kbd: "", run: () => this.toggleScopes() },
       { label: "Toggle Proxy Playback Mode", kbd: "", run: () => toggleProxyMode(this) },
@@ -2955,8 +3052,7 @@ class ClippaStudio {
       "transition.toggle_auto_crossfade": () => document.getElementById("btn-tl-xfade").click(),
       "transition.cut_to_overlap": () => this.convertCutAtPlayheadToOverlap(),
       "view.transitions_browser": () => {
-        document.getElementById("dock-left").classList.remove("collapsed");
-        document.getElementById("btn-toggle-left").classList.add("active");
+        this.ensureLibraryVisible();
         this.leftTab = "transitions";
         this.inspector.renderLeft();
       },
@@ -3018,7 +3114,7 @@ class ClippaStudio {
       "vod.transcript_search": () => openTranscriptSearchDialog(this, { sourceTrimmer: this.sourceTrimmer }),
       "vod.visual_search": () => openVisualSearchDialog(this, { sourceTrimmer: this.sourceTrimmer }),
       "vod.timeline_index": () => {
-        document.getElementById("dock-left").classList.remove("collapsed");
+        this.ensureLibraryVisible();
         this.leftTab = "index";
         this.inspector.renderLeft();
       },

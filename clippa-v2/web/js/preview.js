@@ -4,6 +4,7 @@
 // Video Scopes / Multi-Stroke WYSIWYG Captions & Rotated Direct-Manipulation Gizmo.
 
 import { fmtTime } from "./api.js";
+import { SVG_POPOUT } from "./popout.js";
 import { evaluateProjectFrame, resolveSubtitleStyle } from "./evaluator.js";
 import { MultiTrackAudioEngine } from "./audio_engine.js";
 import { renderTransitionComposite } from "./transitions.js";
@@ -141,10 +142,21 @@ export class PreviewStage {
     if (!this.scopesDock) return;
     this.scopesDock.innerHTML = "";
     const controls = document.createElement("div");
-    controls.style.cssText = "display:flex;flex-direction:column;gap:5px;flex:0 0 108px;";
+    controls.style.cssText = "display:flex;flex-direction:column;gap:5px;flex:0 0 116px;";
+    const headRow = document.createElement("div");
+    headRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:4px;";
     const title = document.createElement("div");
     title.className = "panel-title";
-    title.textContent = "Video Scopes";
+    title.textContent = "Scopes";
+    const popBtn = document.createElement("button");
+    popBtn.className = "btn ghost compact icon-only";
+    popBtn.dataset.popoutScopes = "1";
+    popBtn.innerHTML = SVG_POPOUT;
+    popBtn.setAttribute("aria-label", "Pop out Video Scopes into separate window");
+    popBtn.setAttribute("data-tip", "Pop Out Video Scopes::Detach Scopes into a separate floating window (Sony Vegas style)");
+    popBtn.addEventListener("click", () => this.app.popouts?.togglePopOut("scopes"));
+    headRow.append(title, popBtn);
+
     const mkBtn = (mode, label) => {
       const b = document.createElement("button");
       b.className = "btn compact" + (this.scopeMode === mode ? " active" : "");
@@ -157,7 +169,7 @@ export class PreviewStage {
       });
       return b;
     };
-    controls.append(title, mkBtn("both", "All Scopes"), mkBtn("parade", "RGB Parade"), mkBtn("waveform", "Luma Wave"), mkBtn("vectorscope", "Vectorscope"));
+    controls.append(headRow, mkBtn("both", "All Scopes"), mkBtn("parade", "RGB Parade"), mkBtn("waveform", "Luma Wave"), mkBtn("vectorscope", "Vectorscope"));
 
     const cv = document.createElement("canvas");
     cv.width = 480;
@@ -165,6 +177,21 @@ export class PreviewStage {
     cv.style.cssText = "flex:1;min-width:0;height:100%;border-radius:4px;border:1px solid var(--border);background:#050507;";
     this.scopeCanvas = cv;
     this.scopesDock.append(controls, cv);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => this.resizeScopesCanvas()).observe(this.scopesDock);
+    }
+  }
+
+  resizeScopesCanvas() {
+    if (!this.scopeCanvas || !this.scopesDock || this.scopesDock.hidden) return;
+    const rect = this.scopeCanvas.getBoundingClientRect();
+    const w = Math.max(240, Math.min(1200, Math.round(rect.width)));
+    const h = Math.max(120, Math.min(720, Math.round(rect.height)));
+    if (Math.abs(this.scopeCanvas.width - w) > 8 || Math.abs(this.scopeCanvas.height - h) > 8) {
+      this.scopeCanvas.width = w;
+      this.scopeCanvas.height = h;
+      this.updateScopes(true);
+    }
   }
 
   ensureScratchSize(w, h) {

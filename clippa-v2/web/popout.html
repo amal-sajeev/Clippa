@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="amoled" class="popout-window">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClippaClippa v2 — Tool Window</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%234D9BFF'/%3E%3Cpath d='M9 7.5l8 4.5-8 4.5z' fill='%2306111F'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./app.css?v=11" />
+</head>
+<body class="popout-body">
+  <div id="popout-root" class="popout-root"></div>
+  <div id="studio-tooltip" class="studio-tooltip" role="tooltip" hidden>
+    <div class="tip-head"><span id="tip-title"></span><span id="tip-kbd" class="kbd" hidden></span></div>
+    <div id="tip-desc" class="tip-desc" hidden></div>
+  </div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const panelId = params.get("panel") || "";
+      const notify = () => {
+        try {
+          if (window.opener && typeof window.opener.__clippaPopoutReady === "function") {
+            window.opener.__clippaPopoutReady(panelId, window);
+          }
+        } catch (err) {
+          console.error("Popout handoff failed:", err);
+        }
+      };
+      if (document.readyState === "complete" || document.readyState === "interactive") {
+        notify();
+      } else {
+        window.addEventListener("DOMContentLoaded", notify, { once: true });
+      }
+    })();
+  </script>
+</body>
+</html>

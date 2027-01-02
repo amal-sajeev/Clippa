@@ -2,6 +2,7 @@
 // Nekomikuri Kinetic Recipes, Interactive 2D Canvas, and Keyframe Lane UI.
 
 import { fmtTime } from "./api.js";
+import { SVG_POPOUT, SVG_DOCK } from "./popout.js";
 
 export const INTERP_CURVES = [
   { id: "linear", label: "Linear", tip: "Constant speed between keyframes", path: "M2 14 L22 2" },
@@ -315,8 +316,13 @@ export class TrackMotionPanel {
   }
 
   renderIntoDrawer(drawerEl) {
+    if (this._canvasRO) {
+      this._canvasRO.disconnect();
+      this._canvasRO = null;
+    }
     drawerEl.innerHTML = "";
     const target = this.resolveTarget();
+    const popped = Boolean(this.app.popouts?.isPoppedOut("track_motion"));
 
     // Header
     const header = el("div", { class: "tm-header" }, [
@@ -338,10 +344,18 @@ export class TrackMotionPanel {
         },
       }),
       el("button", {
+        class: "btn compact" + (popped ? " active" : ""),
+        html: `${popped ? SVG_DOCK : SVG_POPOUT}<span>${popped ? "Dock" : "Pop Out"}</span>`,
+        "data-tip": popped
+          ? "Dock Track Motion::Return Track Motion back inside the main window"
+          : "Pop Out Track Motion::Detach Track Motion into a separate floating window (Sony Vegas style)",
+        onClick: () => this.app.popouts?.togglePopOut("track_motion"),
+      }),
+      el("button", {
         class: "btn ghost icon-only compact",
         text: "×",
-        "aria-label": "Close Track Motion drawer",
-        "data-tip": "Close Drawer::Collapse the wide Track Motion editor",
+        "aria-label": "Close Track Motion",
+        "data-tip": "Close Track Motion::Close the Track Motion window",
         onClick: () => this.app.toggleTrackMotionDrawer(false),
       }),
     ]);
@@ -372,7 +386,12 @@ export class TrackMotionPanel {
 
     drawerEl.appendChild(body);
     drawerEl.appendChild(this.buildKeyframeLane(target));
-    requestAnimationFrame(() => this.drawCanvas(cv, target));
+    const redraw = () => this.drawCanvas(cv, this.resolveTarget() || target);
+    requestAnimationFrame(redraw);
+    if (typeof ResizeObserver !== "undefined") {
+      this._canvasRO = new ResizeObserver(redraw);
+      this._canvasRO.observe(wrap);
+    }
   }
 
   renderIntoInspector(container) {
@@ -975,7 +994,8 @@ export class TrackMotionPanel {
   }
 
   getCanvasGeom(cv) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const view = cv.ownerDocument?.defaultView || window;
+    const dpr = Math.min(view.devicePixelRatio || 1, 2);
     const rect = cv.getBoundingClientRect();
     const w = Math.max(100, Math.round(rect.width * dpr));
     const h = Math.max(80, Math.round(rect.height * dpr));

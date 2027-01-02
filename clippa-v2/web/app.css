@@ -3083,6 +3083,85 @@ dialog.studio-dialog.wide {
   background: #FDE68A;
 }
 
+/* ==========================================================================
+   Sony Vegas–Style Floating Pop-Out Windows
+   ========================================================================== */
+.panel-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.popout-window,
+.popout-body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.popout-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-panel);
+}
+
+.popout-root > .is-popped-out {
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  height: 100% !important;
+  max-height: none !important;
+  min-height: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+
+.popout-root > .tm-drawer.is-popped-out {
+  display: flex;
+  flex-direction: column;
+  height: 100% !important;
+}
+
+.popout-root > .tm-drawer.is-popped-out .tm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.popout-root > .scopes-dock.is-popped-out {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px;
+  height: 100% !important;
+}
+
+.popout-root > .source-monitor-pane.is-popped-out,
+.popout-root > .multicam-grid.is-popped-out {
+  display: flex;
+  flex-direction: column;
+  height: 100% !important;
+  border-right: none !important;
+}
+
+.popout-root > .dock-left.is-popped-out,
+.popout-root > .dock-right.is-popped-out {
+  display: flex;
+  flex-direction: column;
+  width: 100% !important;
+  height: 100% !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -81,6 +81,7 @@ pub fn main() -> u8 {
         let demo_mode = false
         let port: u32 = 0u32
         let open_media_path: Option<str> = .None
+        let open_project_path: Option<str> = .None
 
         let i: u64 = 0u64
         while i < args.len() {
@@ -96,8 +97,22 @@ pub fn main() -> u8 {
             } else if a == "--open" && i + 1u64 < args.len() {
                 i += 1u64
                 open_media_path = .Some(args[i].clone())
+            } else if !a.starts_with("-") && !a.is_empty() {
+                let low = a.lower()
+                let is_self_exe = i == 0u64 && low.ends_with(".exe")
+                if !is_self_exe && ((try std.sys.Fs.exists(a)).ok() ?? false) {
+                    if low.ends_with(".clippa") || low.ends_with(".json") {
+                        open_project_path = .Some(a.clone())
+                    } else {
+                        open_media_path = .Some(a.clone())
+                    }
+                }
             }
             i += 1u64
+        }
+
+        if server_only {
+            ClippaNative.attach_console_if_needed()
         }
 
         let web_root = resolve_web_root()
@@ -107,7 +122,7 @@ pub fn main() -> u8 {
             return 2u8
         }
 
-        let rec_dir = resolve_recovery_dir()
+        let rec_dir = query_recovery_dir() ?? resolve_recovery_dir()
         let had_unclean = mark_recovery_session_active(rec_dir, .None)
 
         let state = BackendState {
@@ -123,6 +138,17 @@ pub fn main() -> u8 {
             push_log(mut state, "info", "Recovery Available", "Unclean previous session detected", 0)
         }
 
+        if open_project_path is .Some(pp) && !pp.is_empty() {
+            if (try std.sys.Fs.read_text(pp)).ok() is .Some(raw) {
+                if decode_project_any(raw) is .Ok(proj) {
+                    state.project = move proj
+                    state.history.clear()
+                    state.project_path = .Some(pp.clone())
+                    sync_media_allowlist(state)
+                    push_log(mut state, "ok", "Project Loaded", pp, 0)
+                }
+            }
+        }
         if open_media_path is .Some(mp) && !mp.is_empty() {
             let _ = load_media_into_backend(mut state, mp, infer_media_kind(mp))
         }

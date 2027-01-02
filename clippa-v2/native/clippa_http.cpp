@@ -541,16 +541,62 @@ static void worker_loop() {
     }
 }
 
+static bool dir_has_index_html(const std::wstring& dir) {
+    if (dir.empty()) return false;
+    std::wstring idx = dir + L"\\index.html";
+    DWORD attr = GetFileAttributesW(idx.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static std::wstring get_exe_dir_w() {
+    wchar_t exe_path[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"";
+    std::wstring s(exe_path, n);
+    size_t sl = s.find_last_of(L"\\/");
+    return sl == std::wstring::npos ? L"" : s.substr(0, sl);
+}
+
+static std::wstring resolve_web_root_dir(const std::wstring& requested) {
+    std::wstring exe_dir = get_exe_dir_w();
+    std::vector<std::wstring> candidates;
+    if (!exe_dir.empty()) {
+        candidates.push_back(exe_dir + L"\\web");
+    }
+    if (!requested.empty()) {
+        candidates.push_back(requested);
+    }
+    candidates.push_back(L"web");
+    candidates.push_back(L"clippa-v2\\web");
+    if (!exe_dir.empty()) {
+        candidates.push_back(exe_dir + L"\\..\\web");
+    }
+    for (auto c : candidates) {
+        while (!c.empty() && (c.back() == L'\\' || c.back() == L'/')) c.pop_back();
+        if (dir_has_index_html(c)) {
+            wchar_t full[MAX_PATH] = {};
+            DWORD flen = GetFullPathNameW(c.c_str(), MAX_PATH, full, nullptr);
+            if (flen > 0 && flen < MAX_PATH) {
+                std::wstring res(full, flen);
+                while (!res.empty() && (res.back() == L'\\' || res.back() == L'/')) res.pop_back();
+                return res;
+            }
+            return c;
+        }
+    }
+    std::wstring fb = requested;
+    while (!fb.empty() && (fb.back() == L'\\' || fb.back() == L'/')) fb.pop_back();
+    return fb;
+}
+
 extern "C" uint32_t clippa_native_http_start(const uint8_t* web_root, uint64_t web_root_len, uint32_t preferred_port) {
     if (g_http.running.load()) clippa_native_http_stop();
 
     WSADATA wsa = {};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
 
-    g_http.web_root = utf8_to_w((const char*)web_root, (size_t)web_root_len);
-    while (!g_http.web_root.empty() && (g_http.web_root.back() == L'\\' || g_http.web_root.back() == L'/')) {
-        g_http.web_root.pop_back();
-    }
+    std::wstring req_root = utf8_to_w((const char*)web_root, (size_t)web_root_len);
+    g_http.web_root = resolve_web_root_dir(req_root);
 
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return 0;

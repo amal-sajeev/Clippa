@@ -1,7 +1,9 @@
 .blood/
 .recovery/
+dist/
 *.exe
 *.dll
+*.zip
 *.pdb
 *.lib
 *.exp

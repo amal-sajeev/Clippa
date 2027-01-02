@@ -12,9 +12,13 @@
 #include "webview2/WebView2.h"
 
 #include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -38,7 +42,7 @@ typedef HRESULT (STDAPICALLTYPE *FnCreateCoreWebView2EnvironmentWithOptions)(
 
 struct WebViewHostState {
     std::atomic<bool> is_open{ false };
-    std::atomic<bool> dark_mode{ false };
+    std::atomic<bool> dark_mode{ true };
     HWND hwnd = nullptr;
     ICoreWebView2Controller* controller = nullptr;
     ICoreWebView2* webview = nullptr;
@@ -170,6 +174,62 @@ static std::wstring get_webview_userdata_dir() {
     return L"";
 }
 
+static HICON create_clippa_fallback_icon(int sz) {
+    BITMAPV5HEADER bi = {};
+    bi.bV5Size = sizeof(BITMAPV5HEADER);
+    bi.bV5Width = sz;
+    bi.bV5Height = -sz;
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+
+    void* bits = nullptr;
+    HDC hdc = GetDC(nullptr);
+    HBITMAP hColor = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, hdc);
+    if (!hColor || !bits) return nullptr;
+
+    uint32_t* px = static_cast<uint32_t*>(bits);
+    const float r = sz * 0.21f;
+    const float fsz = (float)sz;
+    for (int y = 0; y < sz; ++y) {
+        for (int x = 0; x < sz; ++x) {
+            float fx = (x + 0.5f) / fsz;
+            float fy = (y + 0.5f) / fsz;
+            // Rounded square SDF in pixel space
+            float dx = std::max(0.0f, std::max(r - (x + 0.5f), (x + 0.5f) - (fsz - r)));
+            float dy = std::max(0.0f, std::max(r - (y + 0.5f), (y + 0.5f) - (fsz - r)));
+            float dist = sqrtf(dx * dx + dy * dy);
+            if (dist > r) {
+                px[y * sz + x] = 0x00000000u;
+                continue;
+            }
+            // Play triangle (matching index.html SVG: (9/24, 7.5/24) -> (17/24, 12/24) -> (9/24, 16.5/24))
+            float t = (fx - 0.375f) / (0.7083f - 0.375f);
+            bool in_play = (t >= 0.0f && t <= 1.0f && fabsf(fy - 0.5f) <= 0.1875f * (1.0f - t));
+            if (in_play) {
+                px[y * sz + x] = 0xFF06111Fu; // #06111F
+            } else {
+                px[y * sz + x] = 0xFF4D9BFFu; // #4D9BFF
+            }
+        }
+    }
+
+    HBITMAP hMask = CreateBitmap(sz, sz, 1, 1, nullptr);
+    ICONINFO ii = {};
+    ii.fIcon = TRUE;
+    ii.hbmMask = hMask;
+    ii.hbmColor = hColor;
+    HICON hIcon = CreateIconIndirect(&ii);
+    DeleteObject(hColor);
+    DeleteObject(hMask);
+    return hIcon;
+}
+
 static LRESULT CALLBACK wv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_GETMINMAXINFO: {
@@ -240,11 +300,19 @@ extern "C" uint32_t clippa_native_webview_open(
         }
 
         const wchar_t* cls_name = L"ClippaClippaV2WebViewWnd";
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        HICON hIconBig = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+        if (!hIconBig) hIconBig = create_clippa_fallback_icon(32);
+        HICON hIconSm = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+        if (!hIconSm) hIconSm = create_clippa_fallback_icon(16);
+
         WNDCLASSEXW wc = {};
         wc.cbSize = sizeof(wc);
         wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = wv_wnd_proc;
-        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hInstance = hInst;
+        wc.hIcon = hIconBig;
+        wc.hIconSm = hIconSm;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = cls_name;
         RegisterClassExW(&wc);
@@ -316,5 +384,34 @@ extern "C" void clippa_native_webview_close(void) {
     }
     if (g_wv.ui_thread.joinable()) {
         g_wv.ui_thread.join();
+    }
+}
+
+extern "C" uint64_t clippa_native_get_recovery_dir(uint8_t* out_utf8, uint64_t out_cap) {
+    if (!out_utf8 || out_cap == 0) return 0;
+    wchar_t local[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local))) {
+        return 0;
+    }
+    std::wstring dir = std::wstring(local) + L"\\ClippaClippa\\Recovery";
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    int n = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), (int)dir.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0 || (uint64_t)n > out_cap) return 0;
+    WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), (int)dir.size(), (char*)out_utf8, n, nullptr, nullptr);
+    return (uint64_t)n;
+}
+
+extern "C" void clippa_native_attach_console_if_needed(void) {
+    HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+    if (hErr != nullptr && hErr != INVALID_HANDLE_VALUE) {
+        DWORD ftype = GetFileType(hErr);
+        if (ftype == FILE_TYPE_PIPE || ftype == FILE_TYPE_DISK || ftype == FILE_TYPE_CHAR) {
+            return;
+        }
+    }
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        FILE* fp = nullptr;
+        freopen_s(&fp, "CONOUT$", "w", stdout);
+        freopen_s(&fp, "CONOUT$", "w", stderr);
     }
 }

@@ -271,7 +271,7 @@ void     clippa_native_http_reply(
     const uint8_t* body, uint64_t body_len
 );
 
-// 8. Native Win32 Edge WebView2 Host Window
+// 8. Native Win32 Edge WebView2 Host Window & Desktop App Utilities
 uint32_t clippa_native_webview_open(
     const uint8_t* url, uint64_t url_len,
     const uint8_t* title, uint64_t title_len,
@@ -280,6 +280,8 @@ uint32_t clippa_native_webview_open(
 uint32_t clippa_native_webview_is_open(void);
 void     clippa_native_webview_set_dark(uint32_t dark);
 void     clippa_native_webview_close(void);
+uint64_t clippa_native_get_recovery_dir(uint8_t* out_utf8, uint64_t out_cap);
+void     clippa_native_attach_console_if_needed(void);
 
 #ifdef __cplusplus
 }

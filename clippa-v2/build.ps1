@@ -1,6 +1,7 @@
-# Zero-configuration Windows build script for ClippaClippa v2 (Blood + Direct3D 12 + Direct2D)
+# Zero-configuration Windows build script for ClippaClippa v2 (Blood + Direct2D + Edge WebView2)
 param(
     [switch]$Dev,
+    [switch]$Console,
     [string]$Out = "clippa-v2.exe"
 )
 
@@ -61,11 +62,31 @@ if ($Dev) {
 }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+$fullOut = (Resolve-Path $Out).Path
+
+# 4. Embed multi-resolution Windows app icon
+if (Test-Path ".\embed_icon.ps1") {
+    & .\embed_icon.ps1 -ExePath $fullOut
+}
+
+# 5. Convert PE subsystem to WINDOWS GUI (zero console window on double-click!) unless -Console requested
+if (-not $Console) {
+    $editbin = Join-Path $msvcDir "bin\Hostx64\x64\editbin.exe"
+    if (Test-Path $editbin) {
+        & $editbin /NOLOGO /SUBSYSTEM:WINDOWS $fullOut
+        if ($LASTEXITCODE -ne 0) { throw "editbin /SUBSYSTEM:WINDOWS failed." }
+        Write-Host "[ClippaClippa v2] Configured Windows GUI subsystem (zero console window on launch)" -ForegroundColor Cyan
+    } else {
+        Write-Warning "editbin.exe not found under $msvcDir; executable will use default subsystem."
+    }
+}
+
+# 6. Copy WebView2Loader.dll beside the executable
 if (Test-Path "native\webview2\WebView2Loader.dll") {
-    $outDir = Split-Path (Resolve-Path $Out).Path -Parent
+    $outDir = Split-Path $fullOut -Parent
     Copy-Item "native\webview2\WebView2Loader.dll" (Join-Path $outDir "WebView2Loader.dll") -Force
 }
 
-$item = Get-Item $Out
+$item = Get-Item $fullOut
 $mb = [math]::Round($item.Length / 1MB, 2)
 Write-Host "[ClippaClippa v2] Built $($item.Name) ($mb MB) successfully!" -ForegroundColor Green

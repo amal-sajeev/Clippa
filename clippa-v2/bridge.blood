@@ -256,7 +256,7 @@ pub extern service ClippaNative {
         @ptr content_type: [u8], ct_len: u64,
         @ptr body: [u8], body_len: u64,
     ) = "clippa_native_http_reply"
-    // Native Win32 Edge WebView2 host window
+    // Native Win32 Edge WebView2 host window & desktop utilities
     fn webview_open(
         @ptr url: [u8], url_len: u64,
         @ptr title: [u8], title_len: u64,
@@ -265,6 +265,8 @@ pub extern service ClippaNative {
     fn webview_is_open() -> u32 = "clippa_native_webview_is_open"
     fn webview_set_dark(dark: u32) = "clippa_native_webview_set_dark"
     fn webview_close() = "clippa_native_webview_close"
+    fn get_recovery_dir(@ptr mut out_utf8: [u8], out_cap: u64) -> u64 = "clippa_native_get_recovery_dir"
+    fn attach_console_if_needed() = "clippa_native_attach_console_if_needed"
 }
 
 /// Safe wrapper: enumerates system DirectWrite font families into a `Vec<str>`.
@@ -362,6 +364,15 @@ pub fn native_analyze_audio(path: str, start_ms: i64, dur_ms: i64) -> Option<str
     let cap: u64 = 16384u64
     let buf = Vec.filled<u8>(cap, 0u8)
     let n = ClippaNative.analyze_audio(pb.view_of(), pb.len(), start_ms, dur_ms, mut buf.items.slice_mut(0u64, cap), cap)
+    if n == 0u64 { return .None }
+    .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
+}
+
+/// Safe wrapper: returns `%LOCALAPPDATA%\ClippaClippa\Recovery` so recovery snapshots always write to a writable folder.
+pub fn query_recovery_dir() -> Option<str> needs { ClippaNative } {
+    let cap: u64 = 4096u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let n = ClippaNative.get_recovery_dir(mut buf.items.slice_mut(0u64, cap), cap)
     if n == 0u64 { return .None }
     .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n]))
 }

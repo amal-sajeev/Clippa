@@ -234,6 +234,10 @@ pub extern service ClippaNative {
         @ptr device: [u8], device_len: u64,
         batch_size: u32,
     ) -> u32 = "clippa_native_transcribe_start"
+    fn transcribe_start_ex(
+        @ptr video_path: [u8], video_len: u64,
+        @ptr opts_json: [u8], opts_len: u64,
+    ) -> u32 = "clippa_native_transcribe_start_ex"
     fn transcribe_poll(
         @ptr mut out_json_or_err: [u8], out_cap: u64,
         mut out_written: u64,

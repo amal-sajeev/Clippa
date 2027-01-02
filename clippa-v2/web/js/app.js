@@ -153,6 +153,8 @@ class ClippaStudio {
     this.splitLeftEl = document.getElementById("split-left");
     this.splitRightEl = document.getElementById("split-right");
     this.logCountEl = document.getElementById("log-count");
+    this.dlgWhisperEl = document.getElementById("dlg-whisper");
+    this.transcribePanelEl = document.getElementById("transcribe-panel");
     this.tmOpen = false;
 
     this.popouts = new PopoutManager(this);
@@ -2849,32 +2851,167 @@ class ClippaStudio {
       document.getElementById("btn-ren-start").disabled = false;
     });
 
-    // Whisper modal
-    const dlgWh = document.getElementById("dlg-whisper");
-    document.getElementById("btn-whisper").addEventListener("click", () => {
-      const hasMedia = this.project.assets.some((a) => a.kind === "video" || a.kind === "audio");
-      document.getElementById("btn-wh-start").disabled = !hasMedia;
-      document.getElementById("wh-status").textContent = hasMedia
-        ? "Ready to transcribe active video."
-        : "Open a video or audio file first before running Whisper AI.";
-      dlgWh.showModal();
-    });
-    document.getElementById("btn-wh-start").addEventListener("click", async () => {
-      const startBtn = document.getElementById("btn-wh-start");
+    // Transcribe Studio Options Window (Configure-Before-Execute + Floating OS Pop-Out)
+    const tp = this.transcribePanelEl;
+    const tq = (sel) => tp?.querySelector(sel);
+
+    // Restore persisted user defaults (HF token, engine, diarization preferences)
+    try {
+      const saved = JSON.parse(localStorage.getItem("clippa-transcribe-prefs") || "{}");
+      if (saved.engine && tq("#wh-engine")) tq("#wh-engine").value = saved.engine;
+      if (saved.lang && tq("#wh-lang")) tq("#wh-lang").value = saved.lang;
+      if (saved.device && tq("#wh-dev")) tq("#wh-dev").value = saved.device;
+      if (saved.diarize_mode && tq("#wh-diar-mode")) tq("#wh-diar-mode").value = saved.diarize_mode;
+      if (saved.max_words != null && tq("#wh-max-words")) tq("#wh-max-words").value = String(saved.max_words);
+      if (saved.hf_token && tq("#wh-hf-token")) tq("#wh-hf-token").value = saved.hf_token;
+      if (typeof saved.diarize === "boolean" && tq("#wh-diarize")) tq("#wh-diarize").checked = saved.diarize;
+      if (typeof saved.vad_filter === "boolean" && tq("#wh-vad")) tq("#wh-vad").checked = saved.vad_filter;
+      if (typeof saved.auto_assign_speakers === "boolean" && tq("#wh-auto-spk")) tq("#wh-auto-spk").checked = saved.auto_assign_speakers;
+      if (typeof saved.split_overlap_tracks === "boolean" && tq("#wh-split-ov")) tq("#wh-split-ov").checked = saved.split_overlap_tracks;
+    } catch {}
+
+    const syncDiarVisibility = () => {
+      const box = tq("#wh-diarize-opts");
+      if (box && tq("#wh-diarize")) box.hidden = !tq("#wh-diarize").checked;
+    };
+    syncDiarVisibility();
+    tq("#wh-diarize")?.addEventListener("change", syncDiarVisibility);
+
+    const closeTranscribeWindow = () => {
+      if (this.popouts.isPoppedOut("transcribe")) {
+        this.popouts.dockBack("transcribe", { keepOpen: false });
+      } else if (this.dlgWhisperEl?.open) {
+        this.dlgWhisperEl.close();
+        document.getElementById("btn-whisper")?.classList.remove("active");
+      }
+    };
+    tq("#btn-wh-close")?.addEventListener("click", closeTranscribeWindow);
+    tq("#btn-wh-close-top")?.addEventListener("click", closeTranscribeWindow);
+    tq("#btn-popout-transcribe")?.addEventListener("click", () => this.popouts.togglePopOut("transcribe"));
+
+    this.openTranscribeOptionsWindow = () => {
+      const mediaAssets = (this.project.assets || []).filter((a) => a.kind === "video" || a.kind === "audio");
+      const assetSel = tq("#wh-asset");
+      if (assetSel) {
+        const prevVal = assetSel.value;
+        assetSel.innerHTML = "";
+        if (!mediaAssets.length) {
+          const o = document.createElement("option");
+          o.value = "";
+          o.textContent = "No video or audio imported yet";
+          assetSel.appendChild(o);
+        } else {
+          for (const a of mediaAssets) {
+            const o = document.createElement("option");
+            o.value = a.id;
+            o.textContent = `${a.name} (${a.kind})`;
+            assetSel.appendChild(o);
+          }
+          if (mediaAssets.some((a) => a.id === prevVal)) assetSel.value = prevVal;
+        }
+      }
+
+      const subTracks = (this.project.tracks || []).filter((t) => t.kind === "subtitle");
+      const trkSel = tq("#wh-track");
+      if (trkSel) {
+        const prevTrk = trkSel.value;
+        trkSel.innerHTML = "";
+        for (const tr of subTracks) {
+          const o = document.createElement("option");
+          o.value = tr.id;
+          o.textContent = tr.name;
+          trkSel.appendChild(o);
+        }
+        if (subTracks.some((t) => t.id === prevTrk)) trkSel.value = prevTrk;
+      }
+
+      const selIn = this.loopInMs ?? this.rangeInMs;
+      const selOut = this.loopOutMs ?? this.rangeOutMs;
+      const hasRange = selIn != null && selOut != null && selOut > selIn;
+      const rangeChk = tq("#wh-range-only");
+      const rangeLbl = tq("#wh-range-lbl");
+      if (rangeChk) {
+        rangeChk.disabled = !hasRange;
+        if (!hasRange) rangeChk.checked = false;
+      }
+      if (rangeLbl) {
+        rangeLbl.textContent = hasRange ? `${fmtTime(selIn)} → ${fmtTime(selOut)}` : "(set In/Out on timeline)";
+      }
+
+      const hasMedia = mediaAssets.length > 0;
+      const startBtn = tq("#btn-wh-start");
+      if (startBtn) startBtn.disabled = !hasMedia;
+      const stEl = tq("#wh-status");
+      if (stEl && !this.whTimer) {
+        stEl.textContent = hasMedia
+          ? "Configure your model, speaker detection & timing options, then click Start Transcription."
+          : "Open a video or audio file first before transcribing.";
+      }
+
+      // Open as a real separate floating OS window by default (Configure-Before-Execute + VEGAS windowing!)
+      if (!this.popouts.popOut("transcribe")) {
+        if (this.dlgWhisperEl && !this.dlgWhisperEl.open) this.dlgWhisperEl.showModal();
+      }
+    };
+
+    document.getElementById("btn-whisper").addEventListener("click", () => this.openTranscribeOptionsWindow());
+
+    tq("#btn-wh-start")?.addEventListener("click", async () => {
+      const startBtn = tq("#btn-wh-start");
       startBtn.disabled = true;
-      const res = await this.runAction("Whisper AI", () =>
-        api.transcribeStart({
-          lang: document.getElementById("wh-lang").value,
-          translate: document.getElementById("wh-translate").checked,
-          device: document.getElementById("wh-dev").value,
-          batch_size: 24,
-        })
-      );
+
+      const selIn = this.loopInMs ?? this.rangeInMs;
+      const selOut = this.loopOutMs ?? this.rangeOutMs;
+      const useRange = Boolean(tq("#wh-range-only")?.checked && selIn != null && selOut != null && selOut > selIn);
+      const maxWords = Number(tq("#wh-max-words")?.value ?? 8);
+
+      const payload = {
+        asset_id: tq("#wh-asset")?.value || "",
+        track_id: tq("#wh-track")?.value || "trk_s1",
+        engine: tq("#wh-engine")?.value || "faster_whisper_turbo",
+        lang: tq("#wh-lang")?.value || "auto",
+        translate: Boolean(tq("#wh-translate")?.checked),
+        device: tq("#wh-dev")?.value || "0",
+        batch_size: 16,
+        vad_filter: Boolean(tq("#wh-vad")?.checked),
+        word_timestamps: maxWords > 0,
+        max_words_per_line: maxWords,
+        initial_prompt: (tq("#wh-prompt")?.value || "").trim(),
+        diarize: Boolean(tq("#wh-diarize")?.checked),
+        diarize_mode: tq("#wh-diar-mode")?.value || "auto",
+        min_speakers: Math.max(0, Number(tq("#wh-min-spk")?.value || 0)),
+        max_speakers: Math.max(1, Number(tq("#wh-max-spk")?.value || 6)),
+        hf_token: (tq("#wh-hf-token")?.value || "").trim(),
+        auto_assign_speakers: Boolean(tq("#wh-auto-spk")?.checked),
+        split_overlap_tracks: Boolean(tq("#wh-split-ov")?.checked),
+        range_start_ms: useRange ? Math.round(selIn) : 0,
+        range_end_ms: useRange ? Math.round(selOut) : 0,
+      };
+
+      try {
+        localStorage.setItem(
+          "clippa-transcribe-prefs",
+          JSON.stringify({
+            engine: payload.engine,
+            lang: payload.lang,
+            device: payload.device,
+            diarize: payload.diarize,
+            diarize_mode: payload.diarize_mode,
+            vad_filter: payload.vad_filter,
+            max_words: payload.max_words_per_line,
+            auto_assign_speakers: payload.auto_assign_speakers,
+            split_overlap_tracks: payload.split_overlap_tracks,
+            hf_token: payload.hf_token,
+          })
+        );
+      } catch {}
+
+      const res = await this.runAction("Transcribe", () => api.transcribeStart(payload));
       if (res) {
         this.applyBackendState(res.state);
         if (res.ok) {
-          document.getElementById("btn-wh-cancel").hidden = false;
-          document.getElementById("wh-progress").hidden = false;
+          if (tq("#btn-wh-cancel")) tq("#btn-wh-cancel").hidden = false;
+          if (tq("#wh-progress")) tq("#wh-progress").hidden = false;
           this.pollWhisper();
         } else {
           startBtn.disabled = false;
@@ -2883,11 +3020,14 @@ class ClippaStudio {
         startBtn.disabled = false;
       }
     });
-    document.getElementById("btn-wh-cancel").addEventListener("click", async () => {
-      await this.runAction("Cancel Whisper", async () => this.applyBackendState(await api.transcribeCancel()));
+
+    tq("#btn-wh-cancel")?.addEventListener("click", async () => {
+      await this.runAction("Cancel Transcription", async () => this.applyBackendState(await api.transcribeCancel()));
       clearInterval(this.whTimer);
-      document.getElementById("wh-progress").hidden = true;
-      document.getElementById("btn-wh-start").disabled = false;
+      this.whTimer = null;
+      if (tq("#wh-progress")) tq("#wh-progress").hidden = true;
+      if (tq("#btn-wh-cancel")) tq("#btn-wh-cancel").hidden = true;
+      if (tq("#btn-wh-start")) tq("#btn-wh-start").disabled = false;
     });
 
     // Command Palette (live keymap-annotated commands!)
@@ -2901,7 +3041,7 @@ class ClippaStudio {
       { label: "Open Media…", kbd: "", run: () => this.openMedia("video") },
       { label: "Import Subtitles…", kbd: "", run: () => this.importSubs() },
       { label: "Export Subtitles…", kbd: "", run: () => this.runAction("Export Subtitles", async () => this.applyBackendState((await api.exportSubs()).state)) },
-      { label: "Whisper Auto-Transcribe", kbd: "", run: () => document.getElementById("btn-whisper").click() },
+      { label: "Transcribe Studio Options…", kbd: "", run: () => this.openTranscribeOptionsWindow() },
       { label: "Add Caption", kbd: "", run: () => this.addCaption() },
       { label: "Open Track Motion Studio (Pop-Out Window)", kbd: "", run: () => this.openTrackMotion("caption", this.selectedSubId, true) },
       { label: "Pop Out / Dock Track Motion Window", kbd: "", run: () => this.popouts.togglePopOut("track_motion") },
@@ -2980,22 +3120,25 @@ class ClippaStudio {
 
   pollWhisper() {
     clearInterval(this.whTimer);
+    const tq = (sel) => this.transcribePanelEl?.querySelector(sel);
     this.whTimer = setInterval(async () => {
       try {
         const st = await api.transcribeStatus();
-        document.getElementById("wh-status").textContent = st.status;
+        if (tq("#wh-status")) tq("#wh-status").textContent = st.status;
         if (!st.running) {
           clearInterval(this.whTimer);
-          document.getElementById("btn-wh-cancel").hidden = true;
-          document.getElementById("wh-progress").hidden = true;
-          document.getElementById("btn-wh-start").disabled = false;
+          this.whTimer = null;
+          if (tq("#btn-wh-cancel")) tq("#btn-wh-cancel").hidden = true;
+          if (tq("#wh-progress")) tq("#wh-progress").hidden = true;
+          if (tq("#btn-wh-start")) tq("#btn-wh-start").disabled = false;
           this.applyBackendState(await api.state());
         }
       } catch (err) {
         clearInterval(this.whTimer);
-        document.getElementById("wh-progress").hidden = true;
-        document.getElementById("btn-wh-start").disabled = false;
-        this.setStatus(`Whisper poll error: ${err.message}`, "err");
+        this.whTimer = null;
+        if (tq("#wh-progress")) tq("#wh-progress").hidden = true;
+        if (tq("#btn-wh-start")) tq("#btn-wh-start").disabled = false;
+        this.setStatus(`Transcribe poll error: ${err.message}`, "err");
       }
     }, 500);
   }

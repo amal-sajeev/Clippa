@@ -241,13 +241,17 @@ uint32_t clippa_native_generate_proxy(
     uint32_t max_height
 );
 
-// 7. Async Whisper Auto-Transcription Runner
+// 7. Async Multi-Engine Whisper + Speaker Diarization Runner
 uint32_t clippa_native_transcribe_start(
     const uint8_t* video_path, uint64_t video_len,
     const uint8_t* lang, uint64_t lang_len,
     const uint8_t* task, uint64_t task_len,
     const uint8_t* device, uint64_t device_len,
     uint32_t batch_size
+);
+uint32_t clippa_native_transcribe_start_ex(
+    const uint8_t* video_path, uint64_t video_len,
+    const uint8_t* opts_json, uint64_t opts_len
 );
 // Returns: 0 = idle, 1 = running, 2 = finished_ok, 3 = error
 uint32_t clippa_native_transcribe_poll(uint8_t* out_json_or_err, uint64_t out_cap, uint64_t* out_written);

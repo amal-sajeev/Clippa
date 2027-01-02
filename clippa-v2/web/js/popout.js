@@ -47,6 +47,12 @@ const PANEL_SPECS = {
     height: 740,
     hideOnWindowClose: false,
   },
+  transcribe: {
+    title: "Transcribe Studio — ClippaClippa v2",
+    width: 590,
+    height: 720,
+    hideOnWindowClose: true,
+  },
 };
 
 export class PopoutManager {
@@ -70,6 +76,7 @@ export class PopoutManager {
       case "multicam": return this.app.multicamEl;
       case "inspector": return this.app.dockRightEl;
       case "library": return this.app.dockLeftEl;
+      case "transcribe": return this.app.transcribePanelEl;
       default: return null;
     }
   }
@@ -141,6 +148,9 @@ export class PopoutManager {
         this.app.multicamPanel.mount(this.app.multicamEl);
       }
       document.getElementById("btn-toggle-multicam")?.classList.add("active");
+    } else if (panelId === "transcribe") {
+      if (this.app.dlgWhisperEl?.open) this.app.dlgWhisperEl.close();
+      document.getElementById("btn-whisper")?.classList.add("active");
     }
 
     // Create anchor right where the live DOM element currently lives
@@ -157,6 +167,8 @@ export class PopoutManager {
       anchor.remove();
       if (panelId === "track_motion") {
         this.app.toggleTrackMotionDrawer(true, { forceDocked: true });
+      } else if (panelId === "transcribe" && this.app.dlgWhisperEl && !this.app.dlgWhisperEl.open) {
+        this.app.dlgWhisperEl.showModal();
       }
       this.app.setStatus("Popup blocked — opened docked inline instead", "info");
       return false;
@@ -325,6 +337,13 @@ export class PopoutManager {
     } else if (panelId === "library") {
       el.classList.remove("collapsed");
       document.getElementById("btn-toggle-left")?.classList.add("active");
+    } else if (panelId === "transcribe") {
+      document.getElementById("btn-whisper")?.classList.toggle("active", keepOpen);
+      if (keepOpen && this.app.dlgWhisperEl && !this.app.dlgWhisperEl.open) {
+        this.app.dlgWhisperEl.showModal();
+      } else if (!keepOpen && this.app.dlgWhisperEl?.open) {
+        this.app.dlgWhisperEl.close();
+      }
     }
 
     this.refreshPopoutButtons();
@@ -384,5 +403,6 @@ export class PopoutManager {
     syncBtn(this.app.dockLeftEl?.querySelector("#btn-popout-library"), "library", "Library");
     syncBtn(this.app.dockRightEl?.querySelector("#btn-popout-inspector"), "inspector", "Inspector");
     syncBtn(this.app.scopesEl?.querySelector("[data-popout-scopes]"), "scopes", "Video Scopes");
+    syncBtn(this.app.transcribePanelEl?.querySelector("#btn-popout-transcribe"), "transcribe", "Transcribe Options");
   }
 }

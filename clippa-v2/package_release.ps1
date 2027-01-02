@@ -28,9 +28,12 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item (Join-Path $PSScriptRoot "clippa-v2.exe") (Join-Path $pkgDir "ClippaClippa.exe") -Force
 Copy-Item (Join-Path $PSScriptRoot "native\webview2\WebView2Loader.dll") (Join-Path $pkgDir "WebView2Loader.dll") -Force
 
-# 2. Bundle web UI assets (HTML, CSS, JS, fonts)
+# 2. Bundle web UI assets (HTML, CSS, JS, fonts) & local transcription worker
 $destWeb = Join-Path $pkgDir "web"
 Copy-Item (Join-Path $PSScriptRoot "web") $destWeb -Recurse -Force
+$destNative = Join-Path $pkgDir "native"
+New-Item -ItemType Directory -Path $destNative -Force | Out-Null
+Copy-Item (Join-Path $PSScriptRoot "native\clippa_transcribe.py") (Join-Path $destNative "clippa_transcribe.py") -Force
 
 # 3. Write concise end-user quick-start README
 $readme = @"

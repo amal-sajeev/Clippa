@@ -5558,6 +5558,150 @@ extern "C" uint32_t clippa_native_transcribe_start(
     return 1;
 }
 
+static std::wstring find_transcribe_script_path() {
+    wchar_t exe_path[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exe_path, MAX_PATH) > 0) {
+        std::wstring dir = exe_path;
+        size_t sl = dir.find_last_of(L"\\/");
+        if (sl != std::wstring::npos) {
+            std::wstring base = dir.substr(0, sl);
+            std::wstring c1 = base + L"\\native\\clippa_transcribe.py";
+            if (GetFileAttributesW(c1.c_str()) != INVALID_FILE_ATTRIBUTES) return c1;
+            std::wstring c2 = base + L"\\clippa_transcribe.py";
+            if (GetFileAttributesW(c2.c_str()) != INVALID_FILE_ATTRIBUTES) return c2;
+            std::wstring c3 = base + L"\\..\\native\\clippa_transcribe.py";
+            if (GetFileAttributesW(c3.c_str()) != INVALID_FILE_ATTRIBUTES) return c3;
+        }
+    }
+    if (GetFileAttributesW(L"native\\clippa_transcribe.py") != INVALID_FILE_ATTRIBUTES) return L"native\\clippa_transcribe.py";
+    if (GetFileAttributesW(L"clippa-v2\\native\\clippa_transcribe.py") != INVALID_FILE_ATTRIBUTES) return L"clippa-v2\\native\\clippa_transcribe.py";
+    return L"";
+}
+
+static int64_t json_find_int64_field(const std::string& js, const char* key, int64_t def_val) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t pos = js.find(pat);
+    if (pos == std::string::npos) return def_val;
+    pos = js.find(':', pos + pat.size());
+    if (pos == std::string::npos) return def_val;
+    ++pos;
+    while (pos < js.size() && (js[pos] == ' ' || js[pos] == '\t')) ++pos;
+    if (pos >= js.size()) return def_val;
+    char* endp = nullptr;
+    long long v = strtoll(js.c_str() + pos, &endp, 10);
+    return endp && endp > js.c_str() + pos ? (int64_t)v : def_val;
+}
+
+extern "C" uint32_t clippa_native_transcribe_start_ex(
+    const uint8_t* video_path, uint64_t video_len,
+    const uint8_t* opts_json, uint64_t opts_len
+) {
+    {
+        std::lock_guard<std::mutex> lk(g_transcribe.mtx);
+        if (g_transcribe.state == 1) return 0;
+        g_transcribe.state = 1;
+        g_transcribe.payload.clear();
+        g_transcribe.cancelled.store(false);
+    }
+
+    std::wstring w_vid = utf8_to_wide(video_path, video_len);
+    std::string opts_str = (opts_json && opts_len > 0)
+        ? std::string((const char*)opts_json, (size_t)opts_len)
+        : std::string("{}");
+
+    std::thread([w_vid, opts_str]() {
+        wchar_t tmp_dir[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp_dir);
+        std::wstring wav_path  = std::wstring(tmp_dir) + L"clippa_v2_whisper.wav";
+        std::wstring json_path = std::wstring(tmp_dir) + L"clippa_v2_whisper.json";
+        std::wstring opts_path = std::wstring(tmp_dir) + L"clippa_v2_whisper_opts.json";
+        DeleteFileW(wav_path.c_str());
+        DeleteFileW(json_path.c_str());
+        DeleteFileW(opts_path.c_str());
+
+        // Write options JSON to temp file (avoids shell quoting issues for prompts/tokens)
+        {
+            HANDLE ho = CreateFileW(opts_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (ho != INVALID_HANDLE_VALUE) {
+                DWORD wr = 0;
+                WriteFile(ho, opts_str.data(), (DWORD)opts_str.size(), &wr, nullptr);
+                CloseHandle(ho);
+            }
+        }
+
+        // Optional range-only slice (Loop In -> Out)
+        int64_t r_start = json_find_int64_field(opts_str, "range_start_ms", 0);
+        int64_t r_end   = json_find_int64_field(opts_str, "range_end_ms", 0);
+        std::wstring range_args;
+        if (r_end > r_start && r_end > 0) {
+            wchar_t rb[128];
+            swprintf_s(rb, L" -ss %.3f -t %.3f ", (double)r_start / 1000.0, (double)(r_end - r_start) / 1000.0);
+            range_args = rb;
+        }
+
+        std::vector<uint8_t> dummy;
+        std::wstring ext_cmd = L"ffmpeg -y -v error" + range_args + L" -i \"" + w_vid + L"\" -vn -acodec pcm_s16le -ar 16000 -ac 1 \"" + wav_path + L"\"";
+        if (!run_process_capture(ext_cmd, dummy, 180000) || g_transcribe.cancelled.load()) {
+            DeleteFileW(opts_path.c_str());
+            std::lock_guard<std::mutex> lk(g_transcribe.mtx);
+            g_transcribe.state = g_transcribe.cancelled.load() ? 0 : 3;
+            g_transcribe.payload = "Failed to extract 16kHz audio via FFmpeg.";
+            return;
+        }
+
+        std::wstring script = find_transcribe_script_path();
+        std::string err_out;
+        bool ran = false;
+        if (!script.empty()) {
+            std::wstring py_cmd = L"python \"" + script + L"\" --wav \"" + wav_path + L"\" --output \"" + json_path + L"\" --options \"" + opts_path + L"\"";
+            ran = run_process_capture_stderr(py_cmd, err_out, 1800000);
+        } else {
+            err_out = "clippa_transcribe.py helper script not found beside executable.";
+        }
+
+        DeleteFileW(wav_path.c_str());
+        DeleteFileW(opts_path.c_str());
+
+        if (g_transcribe.cancelled.load()) {
+            DeleteFileW(json_path.c_str());
+            std::lock_guard<std::mutex> lk(g_transcribe.mtx);
+            g_transcribe.state = 0;
+            return;
+        }
+
+        HANDLE hf = CreateFileW(json_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER sz = {};
+            GetFileSizeEx(hf, &sz);
+            if (sz.QuadPart > 0 && sz.QuadPart < 32 * 1024 * 1024) {
+                std::string content((size_t)sz.QuadPart, '\0');
+                DWORD rd = 0;
+                ReadFile(hf, content.data(), (DWORD)sz.QuadPart, &rd, nullptr);
+                content.resize(rd);
+                CloseHandle(hf);
+                DeleteFileW(json_path.c_str());
+                std::lock_guard<std::mutex> lk(g_transcribe.mtx);
+                g_transcribe.payload = std::move(content);
+                g_transcribe.state = 2;
+                return;
+            }
+            CloseHandle(hf);
+        }
+        DeleteFileW(json_path.c_str());
+
+        std::lock_guard<std::mutex> lk(g_transcribe.mtx);
+        g_transcribe.state = 3;
+        if (!err_out.empty()) {
+            if (err_out.size() > 600) err_out = err_out.substr(err_out.size() - 600);
+            g_transcribe.payload = err_out;
+        } else {
+            g_transcribe.payload = ran ? "Transcription produced empty output." : "Python transcription worker failed. Ensure faster-whisper/torch is installed.";
+        }
+    }).detach();
+
+    return 1;
+}
+
 extern "C" uint32_t clippa_native_transcribe_poll(uint8_t* out_json_or_err, uint64_t out_cap, uint64_t* out_written) {
     std::lock_guard<std::mutex> lk(g_transcribe.mtx);
     if (out_written) *out_written = 0;

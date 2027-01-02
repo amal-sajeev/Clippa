@@ -655,3 +655,17 @@ test "Phase D parity: Trim-to-All-Frames, Smart Split, FX keyframes, Motion Blur
     assert p.clips[0].end_ms == 2000
     assert p.clips[1].start_ms == 2000 && p.clips[1].end_ms == 12000
 }
+
+test "multi-speaker diarized Whisper import, speaker auto-mapping, and overlap track routing" {
+    let p = new_starter_project()
+    let raw = "{\"engine\":\"faster_whisper_turbo\",\"diarizer\":\"pyannote\",\"speaker_count\":2,\"chunks\":[{\"timestamp\":[0.5,2.5],\"text\":\"Konpeko!\",\"speaker\":\"SPEAKER_00\"},{\"timestamp\":[1.8,3.4],\"text\":\"Oozora Subaru!\",\"speaker\":\"SPEAKER_01\"}],\"words\":[{\"start\":0.5,\"end\":1.2,\"text\":\"Konpeko!\",\"speaker\":\"SPEAKER_00\"}]}"
+    let res = parse_whisper_diarized(mut p, raw, "trk_s1", 10u64, WhisperImportOpts { auto_assign_speakers: true, split_overlap_tracks: true })
+    assert res.subs.len() == 2u64
+    assert res.speaker_count == 2u32
+    assert res.diarizer == "pyannote"
+    assert res.subs[0].speaker_id == .Some("spk_1")
+    assert res.subs[1].speaker_id == .Some("spk_2")
+    assert res.subs[0].track_id == .Some("trk_s1")
+    assert res.subs[1].track_id == .Some("trk_s2")
+    assert res.words.len() == 1u64 && res.words[0].text == "Konpeko!"
+}

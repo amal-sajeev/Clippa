@@ -103,10 +103,26 @@ pub struct ExportStartReq {
 
 @derive(std.Json, Eq, Show)
 pub struct TranscribeStartReq {
-    pub lang: str = ""
+    pub asset_id: str = ""
+    pub engine: str = "faster_whisper_turbo"
+    pub lang: str = "auto"
     pub translate: bool = false
     pub device: str = "0"
-    pub batch_size: u32 = 24u32
+    pub batch_size: u32 = 16u32
+    pub vad_filter: bool = true
+    pub word_timestamps: bool = true
+    pub max_words_per_line: u32 = 8u32
+    pub initial_prompt: str = ""
+    pub diarize: bool = true
+    pub diarize_mode: str = "auto"
+    pub min_speakers: u32 = 0u32
+    pub max_speakers: u32 = 6u32
+    pub hf_token: str = ""
+    pub auto_assign_speakers: bool = true
+    pub split_overlap_tracks: bool = true
+    pub range_start_ms: i64 = 0
+    pub range_end_ms: i64 = 0
+    pub track_id: str = "trk_s1"
 }
 
 @derive(Copy, std.Json, Eq, Show)
@@ -585,11 +601,14 @@ pub struct BackendState {
     pub active_export_job_id: Option<str> = .None
     pub export_queue_running: bool = false
 
-    // Async Whisper transcription
+    // Async Multi-Engine Whisper + Speaker Diarization
     pub transcribe_running: bool = false
     pub transcribe_status: str = "Ready"
     pub transcribe_last_added: u64 = 0u64
     pub transcribe_track_id: str = "trk_s1"
+    pub transcribe_asset_path: Option<str> = .None
+    pub transcribe_auto_speakers: bool = true
+    pub transcribe_split_overlaps: bool = true
 }
 
 pub fn push_log(mut s: BackendState, tone: str, title: str, detail: str, at_ms: i64) {
@@ -2217,20 +2236,43 @@ pub fn handle_api_request(
     // Whisper Transcription & Theme
     // -------------------------------------------------------------------------
     if method == "POST" && route == "/api/transcribe/start" {
-        let .Some(vp) = s.project.video_path else {
-            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Open a video first", state: build_state_payload(s) }))
+        let req = (try std.json.decode<TranscribeStartReq>(body)).ok() ?? TranscribeStartReq {}
+        let target_path: Option<str> = .None
+        if !req.asset_id.is_empty() {
+            for a in s.project.assets {
+                if a.id == req.asset_id {
+                    target_path = .Some(a.path.clone())
+                    break
+                }
+            }
+        }
+        if target_path is .None {
+            target_path = s.project.video_path.clone()
+        }
+        if target_path is .None {
+            for a in s.project.assets {
+                if a.kind == "video" || a.kind == "audio" {
+                    target_path = .Some(a.path.clone())
+                    break
+                }
+            }
+        }
+        let .Some(vp) = target_path else {
+            reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Open a video or audio file first", state: build_state_payload(s) }))
             return
         }
-        let req = (try std.json.decode<TranscribeStartReq>(body)).ok() ?? TranscribeStartReq {}
-        let task = if req.translate { "translate" } else { "transcribe" }
+        let opts_json = std.json.encode(req)
         let vb = std.bytes.of_str(vp)
-        let lb = std.bytes.of_str(req.lang)
-        let tb = std.bytes.of_str(task)
-        let db = std.bytes.of_str(req.device)
-        if ClippaNative.transcribe_start(vb.view_of(), vb.len(), lb.view_of(), lb.len(), tb.view_of(), tb.len(), db.view_of(), db.len(), req.batch_size) != 0u32 {
+        let ob = std.bytes.of_str(opts_json)
+        if ClippaNative.transcribe_start_ex(vb.view_of(), vb.len(), ob.view_of(), ob.len()) != 0u32 {
             s.transcribe_running = true
-            s.transcribe_status = "Transcribing audio..."
-            push_log(mut s, "info", "Whisper AI Started", vp, 0)
+            s.transcribe_track_id = if req.track_id.is_empty() { "trk_s1" } else { req.track_id.clone() }
+            s.transcribe_asset_path = .Some(vp.clone())
+            s.transcribe_auto_speakers = req.auto_assign_speakers
+            s.transcribe_split_overlaps = req.split_overlap_tracks
+            let mode_lbl = if req.diarize { " + speaker detection" } else { "" }
+            s.transcribe_status = "Running ${req.engine}${mode_lbl}..."
+            push_log(mut s, "info", "Transcription Started", "${req.engine}${mode_lbl} · ${vp}", 0)
             reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: true, message: "Started", state: build_state_payload(s) }))
         } else {
             reply_json(req_id, 200u32, std.json.encode(SimpleResp { ok: false, message: "Already running", state: build_state_payload(s) }))
@@ -2335,35 +2377,53 @@ pub fn step_export_frame(mut s: BackendState) needs { ClippaNative } {
 /// Polls async Whisper transcription output (called from main loop).
 pub fn poll_transcribe_job(mut s: BackendState) needs { ClippaNative } {
     if !s.transcribe_running { return }
-    let cap: u64 = 524288u64
+    let cap: u64 = 2097152u64
     let tbuf = Vec.filled<u8>(cap, 0u8)
     let wrote: u64 = 0u64
     let st = ClippaNative.transcribe_poll(mut tbuf.items.slice_mut(0u64, cap), cap, mut wrote)
     if st == 2u32 {
         s.transcribe_running = false
         let raw = std.text.from_utf8_lossy(tbuf.view_of()[0u64..wrote])
-        let subs = parse_whisper_chunks_json(raw, s.transcribe_track_id, s.seq)
-        let words = parse_whisper_to_transcript_words(raw)
-        s.seq += subs.len() + 1u64
-        s.transcribe_last_added = subs.len()
-        s.history.record("Whisper Auto-Transcribe", s.project)
-        for e in subs { s.project.subtitles.push(e.clone()) }
-        // Populate source-relative transcript index on matching primary video asset
-        if !words.is_empty() {
-            if s.project.video_path is .Some(vp) {
+        s.history.record("Auto-Transcribe", s.project)
+        let summary = parse_whisper_diarized(
+            mut s.project,
+            raw,
+            s.transcribe_track_id,
+            s.seq,
+            WhisperImportOpts {
+                auto_assign_speakers: s.transcribe_auto_speakers
+                split_overlap_tracks: s.transcribe_split_overlaps
+            },
+        )
+        s.seq += summary.subs.len() + 1u64
+        s.transcribe_last_added = summary.subs.len()
+        for e in summary.subs { s.project.subtitles.push(e.clone()) }
+        // Populate source-relative transcript index on matching media asset
+        if !summary.words.is_empty() {
+            let match_p: Option<str> = if s.transcribe_asset_path is .Some(ap) {
+                .Some(ap.clone())
+            } else {
+                s.project.video_path.clone()
+            }
+            if match_p is .Some(vp) {
                 for ai in 0..s.project.assets.len() {
                     if s.project.assets[ai].path == vp {
-                        s.project.assets[ai].transcript = words.clone()
+                        s.project.assets[ai].transcript = summary.words.clone()
                         break
                     }
                 }
             }
         }
-        s.transcribe_status = "Added ${subs.len()} captions"
-        push_log(mut s, "ok", "Whisper Complete", s.transcribe_status.clone(), 0)
+        let spk_note = if summary.speaker_count > 1u32 {
+            " (${summary.speaker_count} speakers via ${summary.diarizer})"
+        } else {
+            ""
+        }
+        s.transcribe_status = "Added ${summary.subs.len()} captions${spk_note}"
+        push_log(mut s, "ok", "Transcription Complete", s.transcribe_status.clone(), 0)
     } else if st == 3u32 {
         s.transcribe_running = false
         s.transcribe_status = std.text.from_utf8_lossy(tbuf.view_of()[0u64..wrote])
-        push_log(mut s, "err", "Whisper Error", s.transcribe_status.clone(), 0)
+        push_log(mut s, "err", "Transcription Error", s.transcribe_status.clone(), 0)
     }
 }

@@ -597,18 +597,195 @@ pub fn export_ass_string(proj: ProjectData) -> str {
 }
 
 // -----------------------------------------------------------------------------
-// Whisper JSON Output Parser (`insanely-fast-whisper` format)
+// Whisper JSON Output Parser (`faster-whisper` / `anime-whisper` / `pyannote` / `insanely-fast-whisper`)
 // -----------------------------------------------------------------------------
 
 @derive(std.Json)
 priv struct WhisperChunkJson {
     timestamp: Vec<Option<f64>> = []
     text: str = ""
+    speaker: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct WhisperWordJson {
+    start: f64 = 0.0
+    end: f64 = 0.0
+    text: str = ""
+    speaker: Option<str> = .None
 }
 
 @derive(std.Json)
 priv struct WhisperOutputJson {
+    engine: str = ""
+    diarizer: str = ""
+    speaker_count: u32 = 0u32
     chunks: Vec<WhisperChunkJson> = []
+    words: Vec<WhisperWordJson> = []
+}
+
+@derive(Copy)
+pub struct WhisperImportOpts {
+    pub auto_assign_speakers: bool = true
+    pub split_overlap_tracks: bool = true
+}
+
+pub struct WhisperImportSummary {
+    pub subs: Vec<SubtitleEntry> = []
+    pub words: Vec<TranscriptWord> = []
+    pub speaker_count: u32 = 0u32
+    pub diarizer: str = ""
+}
+
+priv fn auto_speaker_palette(idx: u64) -> str {
+    let m = idx % 6u64
+    if m == 0u64 { return "#2B5B84" }
+    if m == 1u64 { return "#D97706" }
+    if m == 2u64 { return "#10B981" }
+    if m == 3u64 { return "#EC4899" }
+    if m == 4u64 { return "#8B5CF6" }
+    "#06B6D4"
+}
+
+priv fn resolve_or_create_speaker(mut project: ProjectData, raw_label: str, mut seen_labels: Vec<str>, mut mapped_ids: Vec<str>) -> str {
+    for i in 0..seen_labels.len() {
+        if seen_labels[i] == raw_label {
+            return mapped_ids[i].clone()
+        }
+    }
+    let slot = seen_labels.len()
+    let spk_id = if slot < project.speakers.len() {
+        project.speakers[slot].id.clone()
+    } else {
+        let new_id = "spk_${slot + 1u64}"
+        let col = auto_speaker_palette(slot)
+        let st = SubtitleStyle {
+            strokes: [
+                Stroke { width: 9.0, color: "#000000", opacity: 1.0, join: "round" },
+                Stroke { width: 4.8, color: col.clone(), opacity: 1.0, join: "round" },
+            ]
+        }
+        project.speakers.push(Speaker {
+            id: new_id.clone()
+            name: "Speaker ${slot + 1u64}"
+            badge_color: col
+            style: st
+        })
+        new_id
+    }
+    seen_labels.push(raw_label.clone())
+    mapped_ids.push(spk_id.clone())
+    spk_id
+}
+
+priv fn find_secondary_sub_track(project: ProjectData, primary_id: str) -> str {
+    for tr in project.tracks {
+        if tr.kind == "subtitle" && tr.id != primary_id {
+            return tr.id.clone()
+        }
+    }
+    primary_id.clone()
+}
+
+/// Parses diarized multi-engine Whisper output JSON, mapping detected speakers onto color-coded
+/// project speaker profiles and optionally routing overlapping multi-speaker lines to a secondary track.
+pub fn parse_whisper_diarized(
+    mut project: ProjectData,
+    raw_json: str,
+    primary_track_id: str,
+    start_id: u64,
+    opts: WhisperImportOpts,
+) -> WhisperImportSummary {
+    let parsed = try std.json.decode<WhisperOutputJson>(raw_json)
+    let .Ok(doc) = parsed else { return WhisperImportSummary {} }
+
+    let out: Vec<SubtitleEntry> = []
+    let seen_labels: Vec<str> = []
+    let mapped_ids: Vec<str> = []
+
+    if !opts.auto_assign_speakers && !opts.split_overlap_tracks {
+        out = parse_whisper_chunks_json(raw_json, primary_track_id, start_id)
+    } else {
+        let nid = start_id
+        let alt_track_id = if opts.split_overlap_tracks {
+            find_secondary_sub_track(project, primary_track_id)
+        } else {
+            primary_track_id.clone()
+        }
+
+        for ch in doc.chunks {
+            let t = ch.text.trim()
+            if t.is_empty() {
+                continue
+            }
+            let s_sec = if ch.timestamp.len() >= 1 { ch.timestamp[0] ?? 0.0 } else { 0.0 }
+            let e_sec = if ch.timestamp.len() >= 2 { ch.timestamp[1] ?? (s_sec + 2.0) } else { s_sec + 2.0 }
+            let s_ms = if (s_sec * 1000.0).to_i64() < 0 { 0 } else { (s_sec * 1000.0).to_i64() }
+            let e_raw = (e_sec * 1000.0).to_i64()
+            let e_ms = if e_raw > s_ms { e_raw } else { s_ms + 500 }
+
+            let spk_opt: Option<str> = if opts.auto_assign_speakers {
+                if ch.speaker is .Some(raw_sp) && !raw_sp.is_empty() {
+                    .Some(resolve_or_create_speaker(mut project, raw_sp, mut seen_labels, mut mapped_ids))
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
+
+            let chosen_track = if opts.split_overlap_tracks && alt_track_id != primary_track_id {
+                let collides = for prev in out {
+                    if prev.track_id is .Some(pt) && pt == primary_track_id && s_ms < prev.end_ms && e_ms > prev.start_ms {
+                        let diff_spk = match (prev.speaker_id, spk_opt) {
+                            (.Some(a), .Some(b)) => a != b,
+                            _ => false,
+                        }
+                        if diff_spk {
+                            break true
+                        }
+                    }
+                } else {
+                    false
+                }
+                if collides { alt_track_id.clone() } else { primary_track_id.clone() }
+            } else {
+                primary_track_id.clone()
+            }
+
+            out.push(SubtitleEntry {
+                id: "wh_${nid}"
+                start_ms: s_ms
+                end_ms: e_ms
+                text: move t
+                speaker_id: spk_opt
+                track_id: .Some(chosen_track)
+            })
+            nid += 1u64
+        }
+    }
+
+    let words: Vec<TranscriptWord> = if !doc.words.is_empty() {
+        let wlist: Vec<TranscriptWord> = []
+        for w in doc.words {
+            let wt = w.text.trim()
+            if wt.is_empty() { continue }
+            let ws = std.num.max(0, (w.start * 1000.0).to_i64())
+            let we = std.num.max(ws + 40, (w.end * 1000.0).to_i64())
+            wlist.push(TranscriptWord { start_ms: ws, end_ms: we, text: move wt })
+        }
+        move wlist
+    } else {
+        parse_whisper_to_transcript_words(raw_json)
+    }
+
+    let detected_spks: u32 = if doc.speaker_count > 0u32 { doc.speaker_count } else { seen_labels.len().to_u32() }
+    WhisperImportSummary {
+        subs: move out
+        words: move words
+        speaker_count: detected_spks
+        diarizer: doc.diarizer
+    }
 }
 
 /// Parses `insanely-fast-whisper` output JSON into `SubtitleEntry` blocks on `track_id`.

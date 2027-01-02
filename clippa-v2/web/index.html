@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClippaClippa v2 — Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%234D9BFF'/%3E%3Cpath d='M9 7.5l8 4.5-8 4.5z' fill='%2306111F'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./app.css?v=11" />
+  <link rel="stylesheet" href="./app.css?v=12" />
 </head>
 <body>
   <div class="app-shell">
@@ -40,7 +40,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           Media
         </button>
-        <button id="btn-whisper" class="btn" data-tip="Whisper AI::Auto-transcribe speech from your active video into timed captions">Whisper</button>
+        <button id="btn-whisper" class="btn" data-tip="Transcribe Options::Open the Transcribe Studio window to choose engine, multi-speaker detection, language, and timing before starting">Transcribe</button>
       </div>
 
       <div id="status-line" class="status-pill" role="status" aria-live="polite" data-tip="Studio Status::Click an error message to inspect details in the Log tab">Ready</div>
@@ -471,46 +471,156 @@
     </div>
   </dialog>
 
-  <!-- Whisper AI Dialog -->
-  <dialog id="dlg-whisper" class="studio-dialog">
-    <div class="dlg-header">
-      <span class="dlg-title">Whisper Auto-Transcribe</span>
-      <button class="btn ghost icon-only" data-close-dialog="dlg-whisper" aria-label="Close Whisper dialog" data-tip="Close|Esc|Close this dialog">×</button>
-    </div>
-    <div class="dlg-body">
-      <div class="grid-2">
-        <div class="ctrl-row">
-          <label class="ctrl-label" for="wh-lang">Spoken Language</label>
-          <select id="wh-lang" class="select-input" data-tip="Language::Set the spoken language or let Whisper detect it automatically">
-            <option value="auto">Auto Detect</option>
-            <option value="en">English</option>
-            <option value="ja">Japanese</option>
-            <option value="es">Spanish</option>
-            <option value="fr">French</option>
-            <option value="de">German</option>
-            <option value="ko">Korean</option>
-            <option value="zh">Chinese</option>
-          </select>
-        </div>
-        <div class="ctrl-row">
-          <label class="ctrl-label" for="wh-dev">Compute Device</label>
-          <select id="wh-dev" class="select-input" data-tip="Compute Device::Use an NVIDIA GPU for fast transcription or fall back to CPU">
-            <option value="0">NVIDIA GPU (Fast)</option>
-            <option value="cpu">CPU (Fallback)</option>
-          </select>
+  <!-- Transcribe Studio Options Window (Pop-out capable, Configure-Before-Execute) -->
+  <dialog id="dlg-whisper" class="studio-dialog wide transcribe-dialog">
+    <div id="transcribe-panel" class="transcribe-panel">
+      <div class="dlg-header">
+        <span class="dlg-title">Transcribe Studio — Options</span>
+        <div class="panel-header-actions">
+          <button id="btn-popout-transcribe" class="btn ghost compact icon-only" aria-label="Pop out Transcribe window" data-tip="Pop Out / Dock::Move Transcribe Options into a separate floating window or dock inside main window">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </button>
+          <button id="btn-wh-close-top" class="btn ghost icon-only" aria-label="Close Transcribe window" data-tip="Close|Esc|Close Transcribe Options">×</button>
         </div>
       </div>
-      <label class="toggle-row" data-tip="Translate to English::Output English subtitle text even if the source speech is Japanese or another language">
-        <span>Translate speech to English</span>
-        <input id="wh-translate" class="switch-input" type="checkbox" role="switch" />
-      </label>
-      <div id="wh-progress" class="progress-track" hidden><div class="progress-fill indet"></div></div>
-      <div id="wh-status" class="panel-meta">Ready to transcribe active video.</div>
-    </div>
-    <div class="dlg-footer">
-      <button id="btn-wh-cancel" class="btn danger" hidden>Cancel</button>
-      <button class="btn" data-close-dialog="dlg-whisper">Close</button>
-      <button id="btn-wh-start" class="btn primary">Start Transcription</button>
+
+      <div class="dlg-body transcribe-body">
+        <!-- 1. Source & Scope -->
+        <div class="transcribe-section">
+          <div class="transcribe-sec-title">Source &amp; Target</div>
+          <div class="grid-2">
+            <div class="ctrl-row">
+              <label class="ctrl-label" for="wh-asset">Media File</label>
+              <select id="wh-asset" class="select-input" data-tip="Media File::Choose which imported video or audio file to transcribe"></select>
+            </div>
+            <div class="ctrl-row">
+              <label class="ctrl-label" for="wh-track">Target Caption Track</label>
+              <select id="wh-track" class="select-input" data-tip="Target Track::Choose which subtitle track receives the generated captions"></select>
+            </div>
+          </div>
+          <label class="toggle-row" data-tip="Selection Only::Transcribe only your current timeline Loop / Time Selection (In → Out) instead of the entire file">
+            <span>Transcribe Loop / Time Selection only <span id="wh-range-lbl" class="mono ctrl-val"></span></span>
+            <input id="wh-range-only" class="switch-input" type="checkbox" role="switch" />
+          </label>
+        </div>
+
+        <!-- 2. Engine & Language -->
+        <div class="transcribe-section">
+          <div class="transcribe-sec-title">Engine &amp; Language</div>
+          <div class="ctrl-row">
+            <label class="ctrl-label" for="wh-engine">Transcription Model</label>
+            <select id="wh-engine" class="select-input" data-tip="Transcription Engine::Choose the local ASR engine optimized for your clip">
+              <option value="faster_whisper_turbo">Faster-Whisper Large-v3-Turbo + VAD (Recommended · Fast GPU)</option>
+              <option value="faster_whisper_v3">Faster-Whisper Large-v3 + VAD (Max Accuracy &amp; Translation)</option>
+              <option value="anime_whisper">Anime-Whisper (Japanese VTuber &amp; Anime Specialist)</option>
+              <option value="insanely_fast_whisper">Insanely-Fast-Whisper Large-v3 (Legacy Batch)</option>
+            </select>
+          </div>
+          <div class="grid-2">
+            <div class="ctrl-row">
+              <label class="ctrl-label" for="wh-lang">Spoken Language</label>
+              <select id="wh-lang" class="select-input" data-tip="Language::Set the spoken language or auto-detect">
+                <option value="auto">Auto Detect</option>
+                <option value="en">English</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="zh">Chinese</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+              </select>
+            </div>
+            <div class="ctrl-row">
+              <label class="ctrl-label" for="wh-dev">Compute Device</label>
+              <select id="wh-dev" class="select-input" data-tip="Compute Device::Use your NVIDIA GPU (CUDA) for fast transcription or fall back to CPU">
+                <option value="0">NVIDIA GPU (CUDA · Fast)</option>
+                <option value="cpu">CPU (Fallback)</option>
+              </select>
+            </div>
+          </div>
+          <label class="toggle-row" data-tip="Translate to English::Translate Japanese or other speech directly into English subtitles">
+            <span>Translate speech to English</span>
+            <input id="wh-translate" class="switch-input" type="checkbox" role="switch" />
+          </label>
+        </div>
+
+        <!-- 3. Multi-Speaker Differentiation (Diarization) -->
+        <div class="transcribe-section">
+          <div class="transcribe-sec-title">Multi-Speaker Detection (Diarization)</div>
+          <label class="toggle-row" data-tip="Detect Multiple Speakers::Differentiate voices in collabs and assign distinct speaker IDs">
+            <span>Detect multiple speakers automatically</span>
+            <input id="wh-diarize" class="switch-input" type="checkbox" role="switch" checked />
+          </label>
+          <div id="wh-diarize-opts" class="transcribe-subopts">
+            <div class="grid-2">
+              <div class="ctrl-row">
+                <label class="ctrl-label" for="wh-diar-mode">Diarization Engine</label>
+                <select id="wh-diar-mode" class="select-input" data-tip="Diarization Engine::Auto uses Pyannote.audio when an HF token is set and falls back to 100% offline local voice clustering">
+                  <option value="auto">Auto (Pyannote → Local Voice Clustering)</option>
+                  <option value="pyannote">Pyannote.audio (Best Overlap · Needs HF Token)</option>
+                  <option value="local_cluster">Local Voice Clustering (100% Offline · No Token)</option>
+                </select>
+              </div>
+              <div class="grid-2">
+                <div class="ctrl-row">
+                  <label class="ctrl-label" for="wh-min-spk">Min Speakers</label>
+                  <input id="wh-min-spk" class="text-input mono" type="number" min="0" max="12" value="0" placeholder="Auto" data-tip="Min Speakers::0 = auto-detect, or set known speaker minimum" />
+                </div>
+                <div class="ctrl-row">
+                  <label class="ctrl-label" for="wh-max-spk">Max Speakers</label>
+                  <input id="wh-max-spk" class="text-input mono" type="number" min="1" max="12" value="6" data-tip="Max Speakers::Upper bound on distinct voices to cluster" />
+                </div>
+              </div>
+            </div>
+            <label class="toggle-row" data-tip="Auto-Assign Speaker Profiles::Automatically map SPEAKER_00, SPEAKER_01... onto your color-coded Speaker profiles">
+              <span>Auto-assign color-coded Speaker profiles</span>
+              <input id="wh-auto-spk" class="switch-input" type="checkbox" role="switch" checked />
+            </label>
+            <label class="toggle-row" data-tip="Split Overlapping Speakers::Place simultaneous cross-talk from different speakers onto a second caption track">
+              <span>Route overlapping speakers onto separate caption tracks</span>
+              <input id="wh-split-ov" class="switch-input" type="checkbox" role="switch" checked />
+            </label>
+            <div class="ctrl-row">
+              <label class="ctrl-label" for="wh-hf-token">Hugging Face Token <span class="panel-meta">(Optional — enables Pyannote neural diarization)</span></label>
+              <input id="wh-hf-token" class="text-input mono" type="password" placeholder="hf_... (leave blank for offline local clustering)" autocomplete="off" data-tip="Hugging Face Token::Saved locally in your browser storage; enables pyannote/speaker-diarization-3.1 &amp; community-1" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Timing & Custom Vocabulary -->
+        <div class="transcribe-section">
+          <div class="transcribe-sec-title">Timing &amp; Vocabulary</div>
+          <div class="grid-2">
+            <label class="toggle-row" data-tip="Silero VAD Filter::Skip silence &amp; BGM-only spans to prevent Whisper hallucination loops">
+              <span>Silero VAD filter</span>
+              <input id="wh-vad" class="switch-input" type="checkbox" role="switch" checked />
+            </label>
+            <div class="ctrl-row">
+              <label class="ctrl-label" for="wh-max-words">Caption Line Length</label>
+              <select id="wh-max-words" class="select-input" data-tip="Caption Length::Use word-level timestamps to keep subtitles short and punchy">
+                <option value="6">Short / Kinetic (6 words)</option>
+                <option value="8" selected>Balanced VTuber (8 words)</option>
+                <option value="12">Standard (12 words)</option>
+                <option value="0">Full natural sentences</option>
+              </select>
+            </div>
+          </div>
+          <div class="ctrl-row">
+            <label class="ctrl-label" for="wh-prompt">Custom Names / Glossary <span class="panel-meta">(Optional)</span></label>
+            <input id="wh-prompt" class="text-input" type="text" placeholder="e.g. Konpeko, Pekora, Hololive, Subaru, Forza Horizon" data-tip="Custom Vocabulary::Hint character names, game titles, or catchphrases (auto-skipped for Anime-Whisper)" />
+          </div>
+        </div>
+
+        <div id="wh-progress" class="progress-track" hidden><div class="progress-fill indet"></div></div>
+        <div id="wh-status" class="panel-meta">Choose your options above, then click Start Transcription.</div>
+      </div>
+
+      <div class="dlg-footer">
+        <button id="btn-wh-cancel" class="btn danger" hidden>Cancel</button>
+        <span style="flex:1"></span>
+        <button id="btn-wh-close" class="btn">Close</button>
+        <button id="btn-wh-start" class="btn primary">Start Transcription</button>
+      </div>
     </div>
   </dialog>
 

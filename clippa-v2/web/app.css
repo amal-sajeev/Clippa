@@ -1802,7 +1802,8 @@ html[data-theme="light"] .log-title.err { color: var(--accent); }
 
 .tl-track-hdr {
   height: 36px;
-  flex: 0 0 36px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1942,6 +1943,7 @@ html[data-theme="light"] .log-title.err { color: var(--accent); }
 
 .tl-lane {
   height: 36px;
+  box-sizing: border-box;
   position: relative;
   border-bottom: 1px solid var(--border);
   background: var(--bg-well);
@@ -2615,7 +2617,6 @@ dialog.studio-dialog.wide {
 .tl-track-hdr.tall-wave,
 .tl-lane.tall-wave {
   height: var(--audio-lane-h, 54px);
-  flex-basis: var(--audio-lane-h, 54px);
 }
 
 /* Enhanced Timeline Events */

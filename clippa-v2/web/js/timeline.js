@@ -502,13 +502,14 @@ export class TimelineView {
         ev.preventDefault();
         resizer.setPointerCapture(ev.pointerId);
         const startY = ev.clientY;
-        const origH = row.getBoundingClientRect().height || 44;
+        const laneEl = this.lanesInner.querySelector(`.tl-lane[data-track-id="${CSS.escape(tr.id)}"]`);
+        const origH = laneEl?.getBoundingClientRect().height || row.getBoundingClientRect().height || 36;
         const onMove = (me) => {
           const nextH = Math.round(clamp(origH + (me.clientY - startY), 36, 140));
           tr.height_px = nextH;
           row.style.height = `${nextH}px`;
-          const laneEl = this.lanesInner.querySelector(`.tl-lane[data-track-id="${CSS.escape(tr.id)}"]`);
           if (laneEl) laneEl.style.height = `${nextH}px`;
+          this.headerList.scrollTop = this.lanesWrap.scrollTop;
         };
         const onUp = () => {
           resizer.removeEventListener("pointermove", onMove);
@@ -2530,6 +2531,16 @@ export class TimelineView {
     this.lanesWrap.addEventListener("scroll", () => {
       this.headerList.scrollTop = this.lanesWrap.scrollTop;
     });
+    this.headerList.addEventListener(
+      "wheel",
+      (ev) => {
+        if (Math.abs(ev.deltaY) > 0) {
+          this.lanesWrap.scrollTop += ev.deltaY;
+          this.headerList.scrollTop = this.lanesWrap.scrollTop;
+        }
+      },
+      { passive: true }
+    );
 
     this.scrollbar.addEventListener("pointerdown", (ev) => {
       if (ev.target === this.scrollThumb) return;
